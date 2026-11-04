@@ -1,0 +1,23 @@
+# Local development infrastructure. Only PostgreSQL + pgvector is required.
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: sg_training_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sgtraining
+      POSTGRES_PASSWORD: sgtraining_local_only
+      POSTGRES_DB: sgtraining
+    ports:
+      - "5434:5432"
+    volumes:
+      - sg_training_pgdata:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sgtraining -d sgtraining"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  sg_training_pgdata:
