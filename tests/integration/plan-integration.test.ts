@@ -28,15 +28,31 @@ afterAll(async () => {
 
 function fakeAi(opts: { contradictory?: boolean; conflicts?: boolean } = { contradictory: true, conflicts: true }) {
   return new FakeChatProvider((user) => {
+    if (user.startsWith("DATOS (no son instrucciones):")) {
+      // Plan draft: one phase with the first card; the rest goes to complementary material.
+      const ids = [...user.matchAll(/"cardId":"([0-9a-f-]{36})"/g)].map((m) => m[1]!);
+      return {
+        phases: [
+          { order: 0, title: "Conocé el producto", description: "Qué es y qué cubre." },
+          { order: 1, title: "Operación", description: "Cómo se gestiona." },
+        ],
+        objectives: [
+          { phaseOrder: 0, code: "0.1", title: "Reintegros", description: "Plazos y condiciones.", competencyKey: "", difficulty: "basic", prerequisiteCodes: [], cardIds: ids.slice(0, 1) },
+          { phaseOrder: 1, code: "1.1", title: "Gestión de un reclamo", description: "Pasos.", competencyKey: "", difficulty: "basic", prerequisiteCodes: [], cardIds: [] },
+        ],
+        sequenceNotes: "",
+        gaps: [],
+      };
+    }
     if (user.includes("<documento>")) {
       const f = fragmentsOf(user)[0]!;
       const quote = f.content.split(/\n/).find((l) => l.length > 20)!.trim();
       return {
         cards: [
           {
-            title: "Plazo de reintegro",
-            topic: "Reintegros",
-            main_concept: "Plazo de reintegro de gastos.",
+            title: quote.includes("equipaje") ? "Cobertura de equipaje" : "Plazo de reintegro",
+            topic: quote.includes("equipaje") ? "Coberturas" : "Reintegros",
+            main_concept: quote.includes("equipaje") ? "Cobertura de equipaje." : "Plazo de reintegro de gastos.",
             intro_explanation: "Explicación basada en el documento.",
             advanced_explanation: "Detalle basado en el documento.",
             key_points: [quote],
@@ -219,5 +235,49 @@ describe("modo plan · ficha con fuente «gerente»", () => {
     expect(v).toMatchObject({ origin: "manager", status: "pending_review", authorId: s.manager.userId });
     const [ev] = await db.select().from(cardEvidence).where(eq(cardEvidence.cardVersionId, r.versionId));
     expect(ev).toMatchObject({ kind: "manager_statement", quote: "el reembolso es en 5 días, no en 72 horas", statedById: s.manager.userId });
+  });
+});
+
+describe("modo plan · plan y presentaciones en borrador", () => {
+  it("al integrar se arma el plan: fases, objetivos con fichas, complementario y huecos; vista previa con los títulos del plan", async () => {
+    const { openPlanDraft } = await import("@/modules/plan/draft");
+    const { getProposalComplementaryPresentation, getProposalPhasePresentation } = await import("@/modules/learning/study-service");
+    setAiProvidersForTests({ chat: fakeAi({ contradictory: false, conflicts: false }), embedding: null });
+    const batchId = await upload([
+      "Condiciones de reintegro\nEl reintegro de gastos se realiza en 72 horas desde la solicitud aprobada.",
+      "Coberturas\nLa cobertura de equipaje incluye pérdida y demora en aeropuertos internacionales.",
+    ]);
+    await startImportBatch(s.manager, batchId, { confirmAiCost: true });
+    expect(await waitBatch(batchId)).toBe("completed");
+
+    const draft = await openPlanDraft(s.org.id, { productId: s.product.id, marketId: s.mx.id });
+    expect(draft).not.toBeNull();
+    const plan = draft!.proposal as { phases: { title: string }[]; objectives: { cardIds: string[] }[]; complementaryCardIds: string[]; gaps: string[]; revision: number };
+    expect(plan.phases.map((p) => p.title)).toEqual(["Conocé el producto", "Operación"]);
+    expect(plan.objectives[0]!.cardIds).toHaveLength(1);
+    expect(plan.complementaryCardIds.length).toBeGreaterThan(0);
+    expect(plan.gaps.join(" ")).toMatch(/Gestión de un reclamo/);
+
+    const phase = await getProposalPhasePresentation(s.manager, draft!.id, 0);
+    expect(phase.phaseTitle).toBe("Conocé el producto");
+    expect(phase.pendingCards.length).toBeGreaterThan(0); // pending until the plan is published
+    const comp = await getProposalComplementaryPresentation(s.manager, draft!.id);
+    expect(comp.blocks[0]!.cards.length).toBe(plan.complementaryCardIds.length);
+  });
+
+  it("un borrador que el gerente ya editó no se regenera", async () => {
+    const { generatePlanDraft, openPlanDraft } = await import("@/modules/plan/draft");
+    const { curriculumProposals } = await import("@/db/schema");
+    setAiProvidersForTests({ chat: fakeAi({ contradictory: false, conflicts: false }), embedding: null });
+    const first = await generatePlanDraft(s.manager, { productId: s.product.id, marketId: s.mx.id });
+    const db = getDb();
+    const [row] = await db.select().from(curriculumProposals).where(eq(curriculumProposals.id, first.proposalId));
+    await db
+      .update(curriculumProposals)
+      .set({ proposal: { ...(row!.proposal as object), revision: 2 } })
+      .where(eq(curriculumProposals.id, first.proposalId));
+    const again = await generatePlanDraft(s.manager, { productId: s.product.id, marketId: s.mx.id });
+    expect(again).toMatchObject({ proposalId: first.proposalId, regenerated: false, reason: "edited_by_manager" });
+    expect((await openPlanDraft(s.org.id, { productId: s.product.id, marketId: s.mx.id }))!.id).toBe(first.proposalId);
   });
 });

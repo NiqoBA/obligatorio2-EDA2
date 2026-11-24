@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { PresentationViewer } from "@/components/learning/presentation-viewer";
 import { requireActorOrRedirect } from "@/lib/auth/current";
 import { isDomainError } from "@/lib/errors";
-import { getProposalPhasePresentation } from "@/modules/learning/study-service";
+import { getProposalComplementaryPresentation, getProposalPhasePresentation } from "@/modules/learning/study-service";
 import { startingSlide } from "@/app/(app)/capacitacion/presentaciones/start";
 import { alignRecordScope } from "@/lib/scope";
 
@@ -18,9 +18,11 @@ export default async function ProposalPhasePreviewPage({
 }) {
   const actor = await requireActorOrRedirect();
   const { proposalId, fase } = await params;
-  const phaseOrder = Number(fase);
-  if (!Number.isInteger(phaseOrder) || phaseOrder < 0 || phaseOrder > 50) notFound();
-  const data = await getProposalPhasePresentation(actor, proposalId, phaseOrder).catch((e) => {
+  // «complementario» = the plan's complementary material section (plan mode).
+  const complementary = fase === "complementario";
+  const phaseOrder = complementary ? -1 : Number(fase);
+  if (!complementary && (!Number.isInteger(phaseOrder) || phaseOrder < 0 || phaseOrder > 50)) notFound();
+  const data = await (complementary ? getProposalComplementaryPresentation(actor, proposalId) : getProposalPhasePresentation(actor, proposalId, phaseOrder)).catch((e) => {
     if (isDomainError(e) && ["NOT_FOUND", "FORBIDDEN"].includes(e.code)) return null;
     throw e;
   });
@@ -32,8 +34,8 @@ export default async function ProposalPhasePreviewPage({
       presentationKey={data.key}
       mode="preview"
       readOnly
-      heading={`Vista previa · Fase ${phaseOrder} · ${data.phaseTitle}`}
-      basePath={`/gerente/programa/propuestas/${proposalId}/presentacion/${phaseOrder}`}
+      heading={complementary ? "Vista previa · Material complementario" : `Vista previa · Fase ${phaseOrder} · ${data.phaseTitle}`}
+      basePath={`/gerente/programa/propuestas/${proposalId}/presentacion/${complementary ? "complementario" : phaseOrder}`}
       slides={data.slides}
       blocks={data.blocks}
       initialIndex={start.index}

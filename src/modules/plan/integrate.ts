@@ -115,6 +115,13 @@ export async function runPlanIntegration(
   const questions = await syncContradictionQuestions(db, scope);
   await ensureRestrictionQuestion(db, scope);
 
+  // 5) The plan draft is generated from the whole integrated knowledge (never overwrites a draft
+  //    the manager already edited).
+  const { generatePlanDraft } = await import("./draft");
+  const draft = await generatePlanDraft(actor, { productId: batch.productId, marketId: batch.marketId }, { processingJobId: job.id }).catch((e) => ({
+    error: errorMessage(e),
+  }));
+
   await db.update(importBatches).set({ status: "completed", finishedAt: new Date(), updatedAt: new Date() }).where(eq(importBatches.id, batchId));
   await recordAudit(db, {
     organizationId: batch.organizationId,
@@ -123,7 +130,7 @@ export async function runPlanIntegration(
     entityType: "import_batch",
     entityId: batchId,
     marketId: batch.marketId,
-    metadata: { accepted, contradictory, failures, questions: questions.created, pass: pass.synthesized ?? null },
+    metadata: { accepted, contradictory, failures, questions: questions.created, pass: pass.synthesized ?? null, draft },
   });
-  return { ...base, accepted, contradictory, failures, scan, questionsCreated: questions.created };
+  return { ...base, accepted, contradictory, failures, scan, questionsCreated: questions.created, draft };
 }

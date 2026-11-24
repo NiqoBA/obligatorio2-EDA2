@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isPlanDraft } from "@/modules/plan/draft";
+import { applyPlanLayout } from "@/modules/plan/layout";
 import { cache } from "react";
 import { and, asc, eq, getTableColumns, gt, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -686,18 +688,74 @@ export async function getProposalPhasePresentation(actor: Actor, proposalId: str
       return c ? [{ ...c, cardId: id }] : [];
     }),
   }));
-  const slides = buildPresentation({
-    eyebrow: `Fase ${phaseOrder} · borrador de propuesta`,
-    title: phase?.title ?? `Fase ${phaseOrder}`,
-    description: "Vista previa de la secuencia propuesta. No está publicada: los representantes siguen viendo la versión vigente.",
+  // Plan mode: phase titles come from the plan and the editorial layer (titles, hidden) applies.
+  const planPhase = isPlanDraft(row.proposal) ? row.proposal.phases.find((p) => p.order === phaseOrder) : undefined;
+  const phaseTitle = planPhase?.title ?? phase?.title ?? `Fase ${phaseOrder}`;
+  const built = buildPresentation({
+    eyebrow: `Fase ${phaseOrder} · borrador`,
+    title: phaseTitle,
+    description: planPhase?.description || "Vista previa de la secuencia propuesta. No está publicada: los representantes siguen viendo la versión vigente.",
     blocks,
     endTitle: "Fin de la vista previa",
   });
+  const slides = isPlanDraft(row.proposal) ? applyPlanLayout(built, row.proposal) : built;
   return {
     key: `preview:${proposalId}:${phaseOrder}`,
     proposalStatus: row.status,
     scope: { productId: row.productId, marketId: row.marketId },
-    phaseTitle: phase?.title ?? `Fase ${phaseOrder}`,
+    phaseTitle,
+    blocks: blocks.map((b) => ({ id: b.id, code: b.code, title: b.title, cards: b.cards.map((c) => ({ cardId: c.cardId, title: c.title, status: "pending" as const })) })),
+    pendingCards: blocks.flatMap((b) => b.cards.filter((c) => c.pendingReview).map((c) => c.title)),
+    slides,
+    details: detailsOf(blocks),
+  };
+}
+
+/**
+ * Plan mode: preview of the draft's «Material complementario» section (integrated cards outside the
+ * phases, approved together with the plan). Same viewer, no progress recorded.
+ */
+export async function getProposalComplementaryPresentation(actor: Actor, proposalId: string) {
+  requirePermission(actor, "learning:manage");
+  const { curriculumProposals } = await import("@/db/schema");
+  const db = getDb();
+  const [row] = await db.select().from(curriculumProposals).where(eq(curriculumProposals.id, proposalId)).limit(1);
+  if (!row || row.organizationId !== actor.organizationId || !isPlanDraft(row.proposal)) throw new DomainError("NOT_FOUND", "Propuesta no encontrada");
+  requireMarketAccess(actor, row.marketId);
+  const cardIds = row.proposal.complementaryCardIds ?? [];
+  if (cardIds.length === 0) throw new DomainError("NOT_FOUND", "El plan no tiene material complementario.");
+  const cards = await db
+    .select({ id: knowledgeCards.id, published: knowledgeCards.publishedVersionId, current: knowledgeCards.currentVersionId })
+    .from(knowledgeCards)
+    .where(and(inArray(knowledgeCards.id, cardIds), eq(knowledgeCards.organizationId, actor.organizationId), visibleIn(knowledgeCards, row.marketId), isNull(knowledgeCards.archivedAt)));
+  const versionOf = new Map(cards.map((c) => [c.id, (c.published ?? c.current)!]));
+  const content = await presentationContent([...versionOf.values()].filter(Boolean));
+  const blocks: PresentationBlock[] = [
+    {
+      id: "complementario",
+      code: "MC",
+      title: "Material complementario",
+      cards: cardIds.flatMap((id) => {
+        const c = content.get(versionOf.get(id) ?? "");
+        return c ? [{ ...c, cardId: id }] : [];
+      }),
+    },
+  ];
+  const slides = applyPlanLayout(
+    buildPresentation({
+      eyebrow: "Material complementario · borrador",
+      title: "Material complementario",
+      description: "Todo lo que se integró de tus documentos y no está en las fases. Se aprueba junto con el plan.",
+      blocks,
+      endTitle: "Fin de la vista previa",
+    }),
+    row.proposal,
+  );
+  return {
+    key: `preview:${proposalId}:complementario`,
+    proposalStatus: row.status,
+    scope: { productId: row.productId, marketId: row.marketId },
+    phaseTitle: "Material complementario",
     blocks: blocks.map((b) => ({ id: b.id, code: b.code, title: b.title, cards: b.cards.map((c) => ({ cardId: c.cardId, title: c.title, status: "pending" as const })) })),
     pendingCards: blocks.flatMap((b) => b.cards.filter((c) => c.pendingReview).map((c) => c.title)),
     slides,
