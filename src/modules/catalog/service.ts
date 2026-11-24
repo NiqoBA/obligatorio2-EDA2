@@ -231,6 +231,8 @@ export async function createProduct(actor: Actor, raw: NewProductInput, meta: { 
           slug,
           name: input.name,
           internalDescription: input.internalDescription || null,
+          // New products author their training by approving the plan (not card by card).
+          authoringMode: "plan",
         })
         .returning();
       await tx.insert(productMarkets).values({ productId: product!.id, marketId: market.id, isAvailable: true });

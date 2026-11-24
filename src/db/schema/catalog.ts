@@ -1,8 +1,11 @@
-import { boolean, check, index, integer, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, index, integer, pgTable, real, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { contentType } from "./enums";
 import { createdAt, id, updatedAt } from "./_shared";
 import { markets, organizations } from "./access";
+
+export const AUTHORING_MODES = ["cards", "plan"] as const;
+export type AuthoringMode = (typeof AUTHORING_MODES)[number];
 
 export const productCategories = pgTable(
   "product_categories",
@@ -33,11 +36,21 @@ export const products = pgTable(
     internalDescription: text("internal_description"),
     /** Base language of the product's content (BCP 47). NULL = the market's locale (legacy). */
     baseLocale: text("base_locale"),
+    /**
+     * How the training is authored: 'cards' (cards approved one by one; every product created
+     * before plan mode) or 'plan' (the manager publishes the plan, which approves its cards).
+     */
+    authoringMode: text("authoring_mode").$type<AuthoringMode>().notNull().default("cards"),
+    /** Monthly AI budget (USD) for automatic integration and plan generation. NULL = no cap. */
+    monthlyAiBudgetUsd: real("monthly_ai_budget_usd"),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("products_org_slug_uq").on(t.organizationId, t.slug)],
+  (t) => [
+    uniqueIndex("products_org_slug_uq").on(t.organizationId, t.slug),
+    check("products_authoring_mode_chk", sql`${t.authoringMode} IN ('cards', 'plan')`),
+  ],
 );
 
 /**
