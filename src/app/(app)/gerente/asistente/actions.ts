@@ -14,6 +14,7 @@ import {
   discardPlanChangeFromCard,
   getPlanCard,
   openPlanFromTask,
+  publishPlanFromCard,
   markImportFile,
   prepareImportBatch,
   retryFailedImportItems,
@@ -135,4 +136,13 @@ export async function discardPlanChangeAction(artifactId: string, changeId: stri
 /** Fresh plan card (after a background change, e.g. a new integration). */
 export async function refreshPlanCardAction(artifactId: string) {
   return run(async () => getPlanCard(await requireActor(), artifactId));
+}
+
+/** «Publicar plan»: publishing approves the knowledge the plan uses. */
+export async function publishPlanAction(artifactId: string, expiresAt: string | null) {
+  return run(async () => {
+    const r = await publishPlanFromCard(await requireActor(), artifactId, { expiresAt }, { ipAddress: await clientIp() });
+    revalidatePath("/", "layout");
+    return r;
+  });
 }

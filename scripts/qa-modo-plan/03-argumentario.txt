@@ -1,0 +1,7 @@
+[QA SINTÉTICO] Seguro Viajero QA · Argumentario de venta
+
+Objeción frecuente: "ya tengo la cobertura de mi tarjeta de crédito"
+Conviene preguntar qué límites tiene esa cobertura y comparar la asistencia 24 horas y la cobertura de equipaje.
+
+Ejemplo de diálogo modelo
+Vendedor: ¿Su tarjeta cubre la demora de equipaje? Cliente: No estoy seguro.

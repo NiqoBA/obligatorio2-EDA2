@@ -9,7 +9,8 @@ import type { Actor } from "@/modules/auth/permissions";
 import { isPlanMode } from "@/modules/catalog/authoring";
 import { type PlanDraft, getPlanDraft, isPlanDraft, knowledgeBase, openPlanDraft } from "@/modules/plan/draft";
 import { type PendingPlanChange, type PlanOp, applyPlanOp, ensureEditableDraft } from "@/modules/plan/edit";
-import { blockingContradictions, openQuestions } from "@/modules/plan/questions";
+import { openQuestions } from "@/modules/plan/questions";
+import { previewPlanPublication } from "@/modules/plan/publish";
 import { activeRestrictions } from "@/modules/plan/restrictions";
 import type { PlanArtifactView, PlanOpModel } from "./contracts";
 
@@ -215,17 +216,9 @@ export async function planView(actor: Actor, artifact: { id: string; revision: n
   const cardInfo = new Map(cards.map((c) => [c.id, c]));
   const [questions, restrictions] = await Promise.all([openQuestions(db, scope), activeRestrictions({ organizationId: actor.organizationId, ...scope })]);
   const isDraft = ["draft", "pending_review"].includes(row.status);
-  const blockers: string[] = [];
-  if (isDraft) {
-    const versionIds = await db
-      .select({ v: knowledgeCards.currentVersionId })
-      .from(knowledgeCards)
-      .where(inArray(knowledgeCards.id, ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]));
-    const blocking = await blockingContradictions(db, { productId: scope.productId, cardVersionIds: versionIds.map((x) => x.v!).filter(Boolean) });
-    if (blocking.length) blockers.push(`Hay ${blocking.length === 1 ? "una contradicción" : `${blocking.length} contradicciones`} entre documentos sin responder.`);
-    if ((plan.pendingChanges ?? []).length) blockers.push("Hay cambios de datos por confirmar («esto también cambia»).");
-    if (!plan.objectives.some((o) => (o.cardIds ?? []).length > 0)) blockers.push("El plan todavía no tiene temas con material.");
-  }
+  // Same check the publication runs (blockers, cards approved with the plan, expiry needed).
+  const preview = isDraft ? await previewPlanPublication(actor, proposalId) : null;
+  const blockers = preview?.blockers ?? [];
   let published: PlanArtifactView["published"] = null;
   let basedOnVersion: number | null = null;
   if (plan.basedOnVersionId || !isDraft) {
@@ -274,6 +267,7 @@ export async function planView(actor: Actor, artifact: { id: string; revision: n
     restrictions: restrictions.map((r) => r.text),
     blockers,
     canPublish: isDraft && blockers.length === 0,
+    publication: preview ? { cards: preview.cards, toApprove: preview.toApprove, selfApprovals: preview.selfApprovals, needsExpiry: preview.needsExpiry } : null,
     published,
   };
 }

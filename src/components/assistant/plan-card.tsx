@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, GraduationCap, HelpCircle, Loader2, ShieldAlert } from "lucide-react";
-import { type CardActionResult, confirmPlanChangeAction, discardPlanChangeAction } from "@/app/(app)/gerente/asistente/actions";
+import { type CardActionResult, confirmPlanChangeAction, discardPlanChangeAction, publishPlanAction } from "@/app/(app)/gerente/asistente/actions";
 import { Pill } from "@/components/kit";
 import { Button, buttonVariants } from "@/components/ui/button";
 import type { ArtifactView, PlanArtifactView } from "@/modules/assistant/contracts";
@@ -147,6 +147,15 @@ export function PlanCard({ view, onChange }: { view: PlanArtifactView; onChange:
         </ul>
       )}
 
+      {view.status === "draft" && view.publication && (
+        <Publish view={view} disabled={pending} onPublish={(expiresAt) => handle(publishPlanAction(view.id, expiresAt))} />
+      )}
+      {view.status === "published" && (
+        <p className="bg-success-soft flex items-center gap-1.5 rounded-xl p-2.5 text-xs">
+          <CheckCircle2 className="size-3.5" aria-hidden /> Publicado: los representantes estudian esta versión y el Coach y el evaluador usan su conocimiento. Para cambiarlo, pedímelo en el chat: armo un borrador nuevo.
+        </p>
+      )}
+
       {pending && (
         <p className="text-muted-foreground inline-flex items-center gap-1 text-xs">
           <Loader2 className="size-3 animate-spin" aria-hidden /> Aplicando…
@@ -207,6 +216,43 @@ function PendingChange({
           No cambiar ninguna
         </Button>
       </div>
+    </section>
+  );
+}
+
+function Publish({ view, disabled, onPublish }: { view: PlanArtifactView; disabled: boolean; onPublish: (expiresAt: string | null) => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [expiresAt, setExpiresAt] = useState("");
+  const p = view.publication!;
+  const needsDate = p.needsExpiry > 0 && !expiresAt;
+  return (
+    <section className="space-y-2 rounded-xl border p-3 text-sm" aria-label="Publicar plan" data-plan-publish>
+      <p>
+        Al publicar se {p.toApprove === 1 ? "aprueba 1 ficha" : `aprueban ${p.toApprove} fichas`} de conocimiento junto con el plan
+        {p.selfApprovals > 0 && ` (${p.selfApprovals} con información que aportaste vos: la autoaprobación queda registrada)`}. Desde ese momento el Coach y el evaluador las
+        usan y los representantes ven esta versión.
+      </p>
+      {p.needsExpiry > 0 && (
+        <label className="block text-xs">
+          <span className="mb-1 block font-medium">El plan tiene precios o condiciones: ¿hasta cuándo valen?</span>
+          <input type="date" className="bg-card rounded-lg border px-2 py-1" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} disabled={disabled} />
+        </label>
+      )}
+      {!confirming ? (
+        <Button size="sm" onClick={() => setConfirming(true)} disabled={disabled || !view.canPublish || needsDate}>
+          Publicar plan
+        </Button>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium">¿Publicar ahora?</span>
+          <Button size="sm" onClick={() => onPublish(expiresAt || null)} disabled={disabled}>
+            Sí, publicar
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={disabled}>
+            Cancelar
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

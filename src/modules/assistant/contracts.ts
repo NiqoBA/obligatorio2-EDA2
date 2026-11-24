@@ -427,6 +427,8 @@ export type PlanArtifactView = {
   /** Why the plan cannot be published yet (empty = it can). */
   blockers: string[];
   canPublish: boolean;
+  /** What publishing does: cards approved together with the plan (draft only). */
+  publication: null | { cards: number; toApprove: number; selfApprovals: number; needsExpiry: number };
   published: null | { versionNumber: number; at: string };
 };
 

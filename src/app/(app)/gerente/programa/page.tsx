@@ -1,3 +1,5 @@
+import { getDb } from "@/db/client";
+import { isPlanMode } from "@/modules/catalog/authoring";
 import Link from "next/link";
 import { BookOpen, GraduationCap } from "lucide-react";
 import { ActionForm } from "@/components/action-form";
@@ -24,6 +26,7 @@ export default async function ManagerProgramPage() {
   }
   const scope = await getPageScope(actor);
   if (!scope) return null; // No product × market: the layout shows the empty state instead of this page.
+  const planMode = await isPlanMode(getDb(), scope.current.productId);
   const [primary, proposals] = await Promise.all([
     listPrograms(actor, {
       productId: scope.current.productId,
@@ -40,8 +43,17 @@ export default async function ManagerProgramPage() {
       <PageHeader
         eyebrow={`${scope.current.productName} · ${scope.current.marketName}`}
         title="Programa de capacitación"
-        desc="Revisá fases, objetivos y propuestas de currículo generadas desde fichas aprobadas."
+        desc={
+          planMode
+            ? "Este producto se gestiona por plan: revisalo, pedile cambios al Asistente y publicalo."
+            : "Revisá fases, objetivos y propuestas de currículo generadas desde fichas aprobadas."
+        }
         actions={
+          planMode ? (
+            <a href={assistantTaskHref("plan")} className={buttonVariants({ size: "sm" })} data-plan-link>
+              Revisar el plan con el Asistente
+            </a>
+          ) : (
           <ActionForm
             action={proposeCurriculumAction}
             submitLabel="Generar propuesta desde fichas"
@@ -51,6 +63,7 @@ export default async function ManagerProgramPage() {
             <input type="hidden" name="marketId" value={scope.current.marketId} />
             {primary ? <input type="hidden" name="programId" value={primary.program.id} /> : null}
           </ActionForm>
+          )
         }
       />
       <Panel className="mb-5">

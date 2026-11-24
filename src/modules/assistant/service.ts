@@ -1572,3 +1572,11 @@ export async function getPlanCard(actor: Actor, artifactId: string) {
   const a = await getOwnArtifact(actor, artifactId, "plan");
   return (await artifactView(actor, a))!;
 }
+
+/** «Publicar plan»: approves the plan's knowledge and publishes the program version (one transaction). */
+export async function publishPlanFromCard(actor: Actor, artifactId: string, input: { expiresAt?: string | null }, meta: Meta = {}) {
+  const a = await getOwnArtifact(actor, artifactId, "plan");
+  const { publishPlan } = await import("@/modules/plan/publish");
+  await publishPlan(actor, String(a.data.proposalId ?? ""), { confirm: true, expiresAt: input.expiresAt ?? null }, meta);
+  return (await artifactView(actor, (await reload(a.id))!))!;
+}

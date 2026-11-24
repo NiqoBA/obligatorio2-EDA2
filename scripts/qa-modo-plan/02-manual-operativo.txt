@@ -1,0 +1,8 @@
+[QA SINTÉTICO] Seguro Viajero QA · Manual operativo
+
+Gestión de reclamos
+Un reclamo de equipaje se inicia con el formulario de reclamo y la constancia de la aerolínea.
+El reintegro de gastos cubiertos se acredita en 5 días hábiles desde que se aprueba la solicitud.
+
+Cancelaciones
+El cliente puede cancelar sin costo hasta 7 días antes de la fecha de salida.

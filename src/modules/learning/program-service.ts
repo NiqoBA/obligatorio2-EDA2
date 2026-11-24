@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isPlanDraft } from "@/modules/plan/draft";
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db/client";
@@ -382,8 +383,19 @@ export async function publishCurriculumProposal(
 ) {
   requirePermission(actor, "learning:publish");
   if (!input.confirm) throw new DomainError("VALIDATION", "Confirmá la publicación del programa.");
-  const db = getDb();
-  const result = await db.transaction(async (tx) => {
+  return getDb().transaction((tx) => publishCurriculumProposalTx(tx, actor, proposalId, input, meta));
+}
+
+/** Same publication inside a caller's transaction (plan mode publishes and approves together). */
+export async function publishCurriculumProposalTx(
+  tx: Tx,
+  actor: Actor,
+  proposalId: string,
+  input: { confirm: boolean; changelog?: string },
+  meta: Meta = {},
+) {
+  requirePermission(actor, "learning:publish");
+  {
     const [row] = await tx
       .select()
       .from(curriculumProposals)
@@ -416,10 +428,28 @@ export async function publishCurriculumProposal(
       })
       .returning();
 
+    // Plan mode: the plan defines its phases (titles, descriptions) and keeps its layout.
+    const plan = isPlanDraft(row.proposal) ? row.proposal : null;
+    if (plan) {
+      await tx
+        .update(learningProgramVersions)
+        .set({
+          planLayout: {
+            phases: plan.phases,
+            complementaryCardIds: plan.complementaryCardIds,
+            slideEdits: plan.slideEdits ?? {},
+            extraSlides: plan.extraSlides ?? [],
+            proposalId,
+          },
+        })
+        .where(eq(learningProgramVersions.id, ver!.id));
+    }
     // Phase structure: copy the current version's phases; add missing "fase-N" phases if needed.
-    const basePhases = prog.publishedVersionId
-      ? await tx.select().from(learningPhases).where(eq(learningPhases.programVersionId, prog.publishedVersionId))
-      : [];
+    const basePhases = plan
+      ? plan.phases.map((p) => ({ orderIndex: p.order, code: `fase-${p.order}`, title: p.title, description: p.description || null }))
+      : prog.publishedVersionId
+        ? await tx.select().from(learningPhases).where(eq(learningPhases.programVersionId, prog.publishedVersionId))
+        : [];
     const phaseIndex = (code: string) => {
       const m = /(\d+)/.exec(code);
       return m ? Number(m[1]) : null;
@@ -510,6 +540,5 @@ export async function publishCurriculumProposal(
       .set({ status: "accepted", reviewedById: actor.userId, reviewedAt: new Date(), updatedAt: new Date() })
       .where(eq(curriculumProposals.id, proposalId));
     return { programId: prog.id, versionId: ver!.id, versionNumber: nextNumber, objectives: objectiveIdByCode.size, links, prerequisites, skippedObjectives };
-  });
-  return result;
+  }
 }

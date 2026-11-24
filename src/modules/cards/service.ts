@@ -658,9 +658,23 @@ export async function approveVersion(
   meta: Meta = {},
   opts: { allowSelfApproval?: boolean } = {},
 ) {
-  const decision = approveSchema.parse(raw);
+  return getDb().transaction((tx) => approveVersionTx(tx, actor, versionId, raw, meta, opts));
+}
 
-  return getDb().transaction(async (tx) => {
+/**
+ * Same approval, inside a caller's transaction (plan mode: publishing the plan approves every card it
+ * uses in ONE transaction with the program version).
+ */
+export async function approveVersionTx(
+  tx: Tx,
+  actor: Actor,
+  versionId: string,
+  raw: z.input<typeof approveSchema>,
+  meta: Meta = {},
+  opts: { allowSelfApproval?: boolean } = {},
+) {
+  const decision = approveSchema.parse(raw);
+  {
     const { version, card } = await loadVersionInScope(actor, tx, versionId);
     assertCanApprove(actor, version, decision, opts);
     const now = new Date();
@@ -721,7 +735,7 @@ export async function approveVersion(
       ipAddress: meta.ipAddress ?? null,
     });
     return { cardId: card.id, indexingJobId: job.id, expiresAt };
-  });
+  }
 }
 
 /** Lock the card and load its PUBLISHED version for post-approval decisions. */

@@ -10,6 +10,8 @@ import { requireActorOrRedirect } from "@/lib/auth/current";
 import { CARD_STATUS_LABEL, ORIGIN_LABEL, USAGE_LABEL, VALIDITY_LABEL } from "@/lib/labels";
 import { routes } from "@/lib/routes";
 import { getPageScope } from "@/lib/scope";
+import { getDb } from "@/db/client";
+import { isPlanMode } from "@/modules/catalog/authoring";
 import { cn } from "@/lib/utils";
 import { listCards, listCategories } from "@/modules/cards/service";
 import { BULK_EXCLUSION_LABEL, previewBulkApproval } from "@/modules/cards/bulk-approve";
@@ -66,6 +68,23 @@ export default async function CardsReviewPage({ searchParams }: { searchParams: 
   const actor = await requireActorOrRedirect();
   const scope = await getPageScope(actor);
   if (!scope) return null; // No product × market: the layout shows the empty state instead of this page.
+  // Plan mode: the manager never reviews or approves loose cards; publishing the plan approves them.
+  if (await isPlanMode(getDb(), scope.current.productId)) {
+    return (
+      <Page>
+        <PageHeader eyebrow={`${scope.current.productName} · ${scope.current.marketName}`} title="Fichas" desc="Este producto se gestiona por plan de capacitación." />
+        <Panel>
+          <p className="text-sm">
+            Acá no se revisan fichas una por una: el conocimiento se integra solo desde los documentos que subís y se aprueba al publicar el plan. Revisá el plan y pedile los cambios
+            al Asistente.
+          </p>
+          <a href={assistantTaskHref("plan")} className={cn(buttonVariants({ size: "sm" }), "mt-3")} data-plan-link>
+            Ver el plan de capacitación
+          </a>
+        </Panel>
+      </Page>
+    );
+  }
   const sp = await searchParams;
   // Multi-country product: «Todos / Base / País» filter and badges. Single country: screen as before.
   const productCountries = scope.all.filter((x) => x.productId === scope.current.productId);

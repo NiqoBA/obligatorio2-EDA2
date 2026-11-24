@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { PublishedPlanLayout } from "@/db/schema";
 import { isPlanDraft } from "@/modules/plan/draft";
 import { applyPlanLayout } from "@/modules/plan/layout";
 import { cache } from "react";
@@ -508,13 +509,17 @@ export async function getPhasePresentation(actor: Actor, scope: Scope, phaseOrde
         return c ? [{ ...c, cardId: l.cardId, status: statusOf(o.id, l.cardId) }] : [];
       }),
   }));
-  const slides = buildPresentation({
+  const built = buildPresentation({
     eyebrow: `Fase ${phase.orderIndex}`,
     title: phase.title,
     description: phase.description,
     blocks,
     endTitle: `Terminaste la presentación de la Fase ${phase.orderIndex}`,
   });
+  // Plan mode: the published editorial layer (slide titles / hidden). Topic slides were edited by
+  // their code in the draft; here a topic block is keyed by the objective id.
+  const layout = await publishedPlanLayout(row.programVersionId);
+  const slides = layout ? applyPlanLayout(built, layoutForObjectives(layout, objs)) : built;
   const next = phases.find((p) => p.orderIndex > phase.orderIndex);
   return {
     plan: { id: plan.id },
@@ -542,6 +547,9 @@ export async function getPhasePresentation(actor: Actor, scope: Scope, phaseOrde
  */
 export async function getComplementaryPresentation(actor: Actor, scope: Scope) {
   const row = await requirePlanRow(actor, scope);
+  // Plan mode: the complementary material is the plan's own section, approved with it.
+  const layout = await publishedPlanLayout(row.programVersionId);
+  if (layout) return planComplementaryPresentation(actor, scope, row, layout);
   const version = { programVersionId: row.programVersionId };
   const [{ phases, objectives }, links, saved] = await Promise.all([
     versionObjectives(row.programVersionId),
@@ -761,6 +769,77 @@ export async function getProposalComplementaryPresentation(actor: Actor, proposa
     blocks: blocks.map((b) => ({ id: b.id, code: b.code, title: b.title, cards: b.cards.map((c) => ({ cardId: c.cardId, title: c.title, status: "pending" as const })) })),
     pendingCards: blocks.flatMap((b) => b.cards.filter((c) => c.pendingReview).map((c) => c.title)),
     slides,
+    details: detailsOf(blocks),
+  };
+}
+
+async function publishedPlanLayout(programVersionId: string) {
+  const { learningProgramVersions } = await import("@/db/schema");
+  const [v] = await getDb().select({ layout: learningProgramVersions.planLayout }).from(learningProgramVersions).where(eq(learningProgramVersions.id, programVersionId)).limit(1);
+  return v?.layout ?? null;
+}
+
+/** Draft slide keys «obj:<code>» → published «obj:<objectiveId>» (card keys are the same). */
+function layoutForObjectives(layout: PublishedPlanLayout, objectives: { id: string; code: string }[]): PublishedPlanLayout {
+  const idOf = new Map(objectives.map((o) => [o.code, o.id]));
+  const map = (key: string) => (key.startsWith("obj:") && idOf.has(key.slice(4)) ? `obj:${idOf.get(key.slice(4))}` : key);
+  return {
+    ...layout,
+    slideEdits: Object.fromEntries(Object.entries(layout.slideEdits ?? {}).map(([k, v]) => [map(k), v])),
+    extraSlides: (layout.extraSlides ?? []).map((x) => ({ ...x, afterKey: map(x.afterKey) })),
+  };
+}
+
+/** Plan mode: «Material complementario» = the cards of the plan's section (approved, in force, visible). */
+async function planComplementaryPresentation(actor: Actor, scope: Scope, row: { id: string }, layout: PublishedPlanLayout) {
+  const ids = layout.complementaryCardIds;
+  const rows = ids.length
+    ? await getDb()
+        .select({ cardId: knowledgeCards.id, versionId: knowledgeCardVersions.id })
+        .from(knowledgeCards)
+        .innerJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, knowledgeCards.publishedVersionId))
+        .where(
+          and(
+            inArray(knowledgeCards.id, ids),
+            eq(knowledgeCards.organizationId, actor.organizationId),
+            visibleIn(knowledgeCards, scope.marketId),
+            isNull(knowledgeCards.archivedAt),
+            eq(knowledgeCardVersions.status, "approved"),
+            isNull(knowledgeCardVersions.invalidatedAt),
+            gt(knowledgeCardVersions.expiresAt, new Date()),
+          ),
+        )
+    : [];
+  const versionOf = new Map(rows.map((r) => [r.cardId, r.versionId]));
+  const content = await presentationContent([...versionOf.values()]);
+  const blocks: PresentationBlock[] = [
+    {
+      id: "complementario",
+      code: "MC",
+      title: "Material complementario",
+      cards: ids.flatMap((id) => {
+        const c = content.get(versionOf.get(id) ?? "");
+        return c ? [{ ...c, cardId: id }] : [];
+      }),
+    },
+  ].filter((b) => b.cards.length > 0);
+  const slides: Slide[] = applyPlanLayout(
+    buildPresentation({
+      eyebrow: "Al final del programa",
+      title: "Material complementario",
+      description: "Material aprobado junto con el plan que no forma parte de las fases.",
+      blocks,
+      endTitle: "Terminaste el material complementario",
+    }),
+    layout,
+  );
+  const saved = await savedPosition(row.id, COMPLEMENTARY_PRESENTATION_KEY);
+  return {
+    plan: { id: row.id },
+    key: COMPLEMENTARY_PRESENTATION_KEY,
+    blocks: blocks.map((b) => ({ id: b.id, code: b.code, title: b.title, cards: b.cards.map((c) => ({ cardId: c.cardId, title: c.title, status: "pending" as const })), mastery: "pending" as MasteryStatus, practiced: false })),
+    slides,
+    savedSlideKey: saved,
     details: detailsOf(blocks),
   };
 }
