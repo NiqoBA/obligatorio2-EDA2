@@ -5,7 +5,10 @@ import { z } from "zod";
 import { type ActionState, runAction } from "@/lib/action-result";
 import { clientIp, requireActor } from "@/lib/auth/current";
 import { DomainError } from "@/lib/errors";
+import { homeFor } from "@/lib/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { getUiView } from "@/lib/ui-view";
+import type { Actor } from "@/modules/auth/permissions";
 import { markPasswordChanged } from "@/modules/users/service";
 
 const schema = z
@@ -18,8 +21,9 @@ const schema = z
   .refine((v) => v.next !== v.current, { message: "La nueva contraseña debe ser distinta de la actual" });
 
 export async function changePasswordAction(_: ActionState, fd: FormData): Promise<ActionState> {
+  let actor: Actor | null = null;
   const state = await runAction(async () => {
-    const actor = await requireActor({ allowPendingPassword: true });
+    actor = await requireActor({ allowPendingPassword: true });
     const input = schema.parse({ current: fd.get("current"), next: fd.get("next"), confirm: fd.get("confirm") });
     const supabase = await createSupabaseServerClient();
     // Re-authenticate before changing the password.
@@ -30,5 +34,5 @@ export async function changePasswordAction(_: ActionState, fd: FormData): Promis
     await markPasswordChanged(actor, { ipAddress: await clientIp() });
   });
   if (state.error) return state;
-  redirect("/");
+  redirect(homeFor(actor!, await getUiView(actor!)));
 }

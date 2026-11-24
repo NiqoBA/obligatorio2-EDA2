@@ -18,6 +18,8 @@ export interface StructuredRequest<S extends z.ZodType> {
   user: string;
   schema: S;
   maxTokens?: number;
+  /** Per-call reasoning effort (defaults to AI_CHAT_EFFORT). Used by latency-sensitive callers. */
+  effort?: "low" | "medium" | "high" | "xhigh";
 }
 
 export interface StructuredResult<T> {
@@ -27,6 +29,13 @@ export interface StructuredResult<T> {
   model: string;
 }
 
+export interface StreamOptions {
+  /** Raw text deltas of the structured (JSON) output, in order, as the model produces them. */
+  onTextDelta: (delta: string) => void;
+  /** Aborts the upstream request (client disconnected / cancelled). */
+  signal?: AbortSignal;
+}
+
 /** Chat / structured-output provider (Anthropic today; others pluggable). */
 export interface ChatProvider {
   readonly name: string;
@@ -34,6 +43,15 @@ export interface ChatProvider {
   generateStructured<S extends z.ZodType>(
     request: StructuredRequest<S>,
     ctx: AiCallContext,
+  ): Promise<StructuredResult<z.infer<S>>>;
+  /**
+   * Same contract as `generateStructured` (validated result at the end) but forwards the
+   * model's output deltas while generating. Optional: callers fall back to non-streaming.
+   */
+  streamStructured?<S extends z.ZodType>(
+    request: StructuredRequest<S>,
+    ctx: AiCallContext,
+    opts: StreamOptions,
   ): Promise<StructuredResult<z.infer<S>>>;
 }
 

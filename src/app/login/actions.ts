@@ -5,6 +5,7 @@ import { z } from "zod";
 import { clientIp } from "@/lib/auth/current";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { loadActorByAuthUserId, recordAuthEvent, recordLogin } from "@/modules/auth/service";
+import { homeFor } from "@/lib/navigation";
 
 const loginSchema = z.object({
   email: z.email("Email inválido").max(320),
@@ -33,5 +34,5 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
     return { error: "Tu usuario no tiene acceso a la plataforma. Contacta a un administrador." };
   }
   await recordLogin(actor, ip);
-  redirect("/");
+  redirect(homeFor(actor));
 }

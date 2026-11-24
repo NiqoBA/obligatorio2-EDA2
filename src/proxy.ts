@@ -7,7 +7,17 @@ import { NextResponse, type NextRequest } from "next/server";
  * action and route handler re-validates the user and permissions server-side.
  */
 export async function proxy(request: NextRequest) {
-  let response = NextResponse.next({ request });
+  // Layouts do not receive the path: forward it (path + query) for the scope selector and the
+  // «no product yet» state. Always overwritten, never taken from the client.
+  const forward = () => {
+    const headers = new Headers(request.headers);
+    const search = new URLSearchParams(request.nextUrl.search);
+    search.delete("_rsc"); // client-router cache buster, not part of the page URL
+    const qs = search.toString();
+    headers.set("x-sg-path", `${request.nextUrl.pathname}${qs ? `?${qs}` : ""}`);
+    return NextResponse.next({ request: { headers } });
+  };
+  let response = forward();
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   if (!url || !key) return response;
@@ -19,7 +29,7 @@ export async function proxy(request: NextRequest) {
       },
       setAll(cookiesToSet, headers) {
         for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
-        response = NextResponse.next({ request });
+        response = forward();
         for (const { name, value, options } of cookiesToSet) response.cookies.set(name, value, options);
         for (const [h, v] of Object.entries(headers ?? {})) response.headers.set(h, v);
       },

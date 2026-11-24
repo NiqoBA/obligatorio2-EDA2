@@ -1,3 +1,4 @@
+import { visibleIn } from "@/modules/catalog/audience";
 import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db/client";
@@ -89,69 +90,95 @@ export async function searchByVector(
   params: z.output<typeof searchInputSchema>,
   queryVector: number[],
   embeddingModel: string,
+  opts: {
+    /** Restrict the search to these cards (e.g. the active objective's linked cards). */
+    cardIds?: string[];
+    /**
+     * false → skip the evidence query (citations: []); the caller loads it later with
+     * `loadCardEvidence`, off the critical path (e.g. while the model is generating).
+     */
+    withEvidence?: boolean;
+    /**
+     * true → mainConcept, introExplanation, keyPoints and limitations come empty (title and
+     * matched segment only), so the result stays small; load them later with `loadCardTexts`.
+     */
+    lean?: boolean;
+  } = {},
 ): Promise<SearchResult[]> {
+  if (opts.cardIds && opts.cardIds.length === 0) return [];
   requirePermission(actor, "knowledge:search");
   requireMarketAccess(actor, params.marketId);
   const db = getDb();
   const vectorLiteral = `[${queryVector.join(",")}]`;
   const distance = sql<number>`(${cardEmbeddings.embedding} <=> ${vectorLiteral}::vector)`;
 
-  // Best segment per card version, then top-k cards.
-  const rows = await db
-    .select({
-      cardId: knowledgeCards.id,
-      version: knowledgeCardVersions,
-      category: knowledgeCategories.name,
-      segment: cardEmbeddings.content,
-      distance,
+  // Best segment per card version (DISTINCT ON), then the top-k versions — all inside the
+  // database, returning only the k rows and the columns used. The remote database is ~140 ms
+  // away and TCP restarts slow-start after a few idle seconds, so shipping 4×k full version
+  // rows (~0.3 MB) cost 3–4 extra round trips (~0.6 s) on every first query after a pause.
+  const best = db
+    .selectDistinctOn([cardEmbeddings.cardVersionId], {
+      versionId: sql<string>`${cardEmbeddings.cardVersionId}`.as("best_version_id"),
+      cardId: sql<string>`${knowledgeCards.id}`.as("best_card_id"),
+      segment: sql<string>`${cardEmbeddings.content}`.as("best_segment"),
+      distance: distance.as("best_distance"),
     })
     .from(cardEmbeddings)
     .innerJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, cardEmbeddings.cardVersionId))
     .innerJoin(knowledgeCards, eq(knowledgeCards.publishedVersionId, knowledgeCardVersions.id))
-    .leftJoin(knowledgeCategories, eq(knowledgeCategories.id, knowledgeCardVersions.categoryId))
     .where(
       and(
         eq(knowledgeCards.organizationId, actor.organizationId),
         eq(knowledgeCards.productId, params.productId),
-        eq(knowledgeCards.marketId, params.marketId),
+        visibleIn(knowledgeCards, params.marketId),
         isNull(knowledgeCards.archivedAt),
         eq(knowledgeCardVersions.status, "approved"),
         isNull(knowledgeCardVersions.invalidatedAt),
         gt(knowledgeCardVersions.expiresAt, sql`now()`),
         inArray(knowledgeCardVersions.usageClassification, params.usageClassifications),
         eq(cardEmbeddings.model, embeddingModel),
+        // Cards folded into a consolidated card are never served on their own.
+        isNull(knowledgeCards.supersededByCardId),
+        // Content with an open scientific conflict (on any of its versions) is not official.
+        sql`not exists (
+          select 1 from knowledge_conflicts kc
+          join knowledge_card_versions kcv on jsonb_exists(kc.source_card_version_ids, kcv.id::text)
+          where kc.status = 'open' and kcv.card_id = ${knowledgeCards.id}
+        )`,
+        ...(opts.cardIds ? [inArray(knowledgeCards.id, opts.cardIds)] : []),
       ),
     )
-    .orderBy(distance)
-    .limit(params.limit * 4);
+    // Bare output alias: reuses the computed distance instead of sending the vector twice.
+    .orderBy(cardEmbeddings.cardVersionId, sql`best_distance`)
+    .as("best");
 
-  const best = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) if (!best.has(r.version.id)) best.set(r.version.id, r);
-  const top = [...best.values()].slice(0, params.limit);
+  const top = await db
+    .select({
+      cardId: best.cardId,
+      segment: best.segment,
+      distance: best.distance,
+      version: {
+        id: knowledgeCardVersions.id,
+        versionNumber: knowledgeCardVersions.versionNumber,
+        title: knowledgeCardVersions.title,
+        mainConcept: opts.lean ? sql<string>`''` : knowledgeCardVersions.mainConcept,
+        introExplanation: opts.lean ? sql<string>`''` : knowledgeCardVersions.introExplanation,
+        keyPoints: opts.lean ? sql<string[]>`'{}'::text[]` : knowledgeCardVersions.keyPoints,
+        limitations: opts.lean ? sql<string[]>`'{}'::text[]` : knowledgeCardVersions.limitations,
+        usageClassification: knowledgeCardVersions.usageClassification,
+        reviewedAt: knowledgeCardVersions.reviewedAt,
+        expiresAt: knowledgeCardVersions.expiresAt,
+      },
+      category: knowledgeCategories.name,
+    })
+    .from(best)
+    .innerJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, best.versionId))
+    .leftJoin(knowledgeCategories, eq(knowledgeCategories.id, knowledgeCardVersions.categoryId))
+    .orderBy(best.distance)
+    .limit(params.limit);
   if (top.length === 0) return [];
 
-  const evidence = await db
-    .select({
-      cardVersionId: cardEvidence.cardVersionId,
-      quote: cardEvidence.quote,
-      locator: cardEvidence.locator,
-      chunkId: documentChunks.id,
-      documentId: documents.id,
-      documentTitle: documents.title,
-      documentVersionId: documentVersions.id,
-      documentVersionNumber: documentVersions.versionNumber,
-      originalFilename: documentVersions.originalFilename,
-    })
-    .from(cardEvidence)
-    .innerJoin(documentChunks, eq(documentChunks.id, cardEvidence.chunkId))
-    .innerJoin(documentVersions, eq(documentVersions.id, documentChunks.documentVersionId))
-    .innerJoin(documents, eq(documents.id, documentVersions.documentId))
-    .where(
-      inArray(
-        cardEvidence.cardVersionId,
-        top.map((t) => t.version.id),
-      ),
-    );
+  const evidence = opts.withEvidence === false ? new Map<string, SearchResult["citations"]>() : await loadCardEvidence(top.map((t) => t.version.id));
 
   return top.map((r) => ({
     cardId: r.cardId,
@@ -168,8 +195,49 @@ export async function searchByVector(
     expiresAt: r.version.expiresAt,
     score: Math.round((1 - Number(r.distance)) * 1000) / 1000,
     matchedSegment: r.segment,
-    citations: evidence
-      .filter((e) => e.cardVersionId === r.version.id)
-      .map(({ cardVersionId: _omit, ...c }) => c),
+    citations: evidence.get(r.version.id) ?? [],
   }));
+}
+
+/** Full approved texts of the given card versions (complements a `lean` search), by version id. */
+export async function loadCardTexts(
+  cardVersionIds: string[],
+): Promise<Map<string, Pick<SearchResult, "mainConcept" | "introExplanation" | "keyPoints" | "limitations">>> {
+  if (cardVersionIds.length === 0) return new Map();
+  const rows = await getDb()
+    .select({
+      id: knowledgeCardVersions.id,
+      mainConcept: knowledgeCardVersions.mainConcept,
+      introExplanation: knowledgeCardVersions.introExplanation,
+      keyPoints: knowledgeCardVersions.keyPoints,
+      limitations: knowledgeCardVersions.limitations,
+    })
+    .from(knowledgeCardVersions)
+    .where(inArray(knowledgeCardVersions.id, cardVersionIds));
+  return new Map(rows.map(({ id, ...t }) => [id, t]));
+}
+
+/** Source evidence (document, version, quote) of the given card versions, by version id. */
+export async function loadCardEvidence(cardVersionIds: string[]): Promise<Map<string, SearchResult["citations"]>> {
+  const out = new Map<string, SearchResult["citations"]>();
+  if (cardVersionIds.length === 0) return out;
+  const rows = await getDb()
+    .select({
+      cardVersionId: cardEvidence.cardVersionId,
+      quote: cardEvidence.quote,
+      locator: cardEvidence.locator,
+      chunkId: documentChunks.id,
+      documentId: documents.id,
+      documentTitle: documents.title,
+      documentVersionId: documentVersions.id,
+      documentVersionNumber: documentVersions.versionNumber,
+      originalFilename: documentVersions.originalFilename,
+    })
+    .from(cardEvidence)
+    .innerJoin(documentChunks, eq(documentChunks.id, cardEvidence.chunkId))
+    .innerJoin(documentVersions, eq(documentVersions.id, documentChunks.documentVersionId))
+    .innerJoin(documents, eq(documents.id, documentVersions.documentId))
+    .where(inArray(cardEvidence.cardVersionId, cardVersionIds));
+  for (const { cardVersionId, ...c } of rows) out.set(cardVersionId, [...(out.get(cardVersionId) ?? []), c]);
+  return out;
 }

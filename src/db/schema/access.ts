@@ -6,6 +6,8 @@ export const organizations = pgTable("organizations", {
   id: id(),
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
+  /** Public URL of the organization's logo (org-logos bucket). Null = default branding. Set by script only. */
+  logoUrl: text("logo_url"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -48,6 +50,8 @@ export const users = pgTable(
     isActive: boolean("is_active").notNull().default(true),
     /** Set when an admin creates the account with a temporary password. */
     mustChangePassword: boolean("must_change_password").notNull().default(false),
+    /** White-label brand of this account's authenticated UI (null = default). Set by the server only. */
+    uiBrand: text("ui_brand").$type<"vacademy" | null>(),
     createdById: uuid("created_by_id"),
     lastLoginAt: tsz("last_login_at"),
     createdAt: createdAt(),

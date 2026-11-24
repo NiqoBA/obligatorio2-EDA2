@@ -1,97 +1,284 @@
 import Link from "next/link";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { redirect } from "next/navigation";
+import {
+  ArrowRight,
+  CalendarCheck,
+  ClipboardCheck,
+  FileText,
+  MapPin,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import {
+  Empty,
+  Page,
+  Panel,
+  PanelTitle,
+  Pill,
+  Ring,
+  Stat,
+} from "@/components/kit";
+import { UsageBadge } from "@/components/status-badge";
+import { buttonVariants } from "@/components/ui/button";
 import { requireActorOrRedirect } from "@/lib/auth/current";
-import { CARD_STATUS_LABEL } from "@/lib/labels";
+import { formatDay } from "@/lib/labels";
+import { homeFor } from "@/lib/navigation";
+import { routes } from "@/lib/routes";
 import { getPageScope } from "@/lib/scope";
-import { getAiStatus } from "@/modules/ai/registry";
-import { can } from "@/modules/auth/permissions";
-import { listCards } from "@/modules/cards/service";
-import { listDocuments } from "@/modules/documents/service";
+import { getUiView } from "@/lib/ui-view";
+import { listHomeCards } from "@/modules/cards/service";
+import { isDemoSessionPreferred } from "@/lib/demo-session";
+import { isDomainError } from "@/lib/errors";
+import { getStudyProgram } from "@/modules/learning/study-service";
+import { contentAvailability, missingContent } from "@/modules/catalog/availability";
 
-export default async function HomePage() {
+/** Representative home. Only real data is shown; training metrics stay empty until they exist. */
+export default async function RepHome() {
   const actor = await requireActorOrRedirect();
-  const scope = (await getPageScope(actor))!;
-  const { productId, marketId } = scope.current;
-  const ai = getAiStatus();
-
-  const cards = await listCards(actor, { productId, marketId });
-  const docs = can(actor, "documents:read") ? await listDocuments(actor, { productId, marketId }) : null;
-  const byStatus = cards.reduce<Record<string, number>>((acc, c) => ({ ...acc, [c.status]: (acc[c.status] ?? 0) + 1 }), {});
-  const published = cards.filter((c) => c.publishedVersionId && !c.archivedAt).length;
+  const uiView = await getUiView(actor);
+  // Supervisors land here only when they explicitly chose the representative UI view.
+  if (uiView === "manager") redirect(homeFor(actor, uiView));
+  const scope = await getPageScope(actor);
+  if (!scope) return null; // No product × market: the layout shows the empty state instead of this page.
+  const isDemo = await isDemoSessionPreferred();
+  // Independent reads: published cards and the training state load in parallel.
+  const [homeCards, program] = await Promise.all([
+    listHomeCards(actor, {
+      productId: scope.current.productId,
+      marketId: scope.current.marketId,
+    }),
+    // Real training state (same source as «Mi capacitación»); null when there is no active plan.
+    getStudyProgram(actor, {
+      productId: scope.current.productId,
+      marketId: scope.current.marketId,
+      isDemo,
+    }).catch((e) => {
+      if (isDomainError(e) && e.code === "NOT_FOUND") return null;
+      throw e;
+    }),
+  ]);
+  // Without a plan: what this product × market offers decides the next step (never a dead end).
+  const availability = program ? null : await contentAvailability(actor, scope.current);
+  const next = !availability
+    ? null
+    : availability.diagnostic
+      ? { href: "/diagnostico", label: "Ir al diagnóstico", text: "Hacé el diagnóstico para generar tu plan. Mientras tanto podés consultar el conocimiento oficial aprobado." }
+      : availability.program
+        ? { href: "/capacitacion", label: "Empezar la capacitación", text: `${scope.current.productName} todavía no tiene diagnóstico: empezá el programa desde el principio.` }
+        : { href: null, label: "", text: `La capacitación de ${scope.current.productName} en ${scope.current.marketName} todavía no está disponible: falta ${missingContent(availability).join(", ")}.` };
+  const firstName = actor.name.split(" ")[0];
+  const objectives = program?.phases.flatMap((p) => p.objectives) ?? [];
+  const current =
+    objectives.find((o) => o.isCurrent) ??
+    objectives.find((o) => o.mastery === "pending");
+  const demonstratedPct = program?.totals.objectives
+    ? Math.round(
+        (program.totals.demonstrated / program.totals.objectives) * 100,
+      )
+    : 0;
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">{scope.current.productName}</h1>
-        <p className="text-muted-foreground text-sm">
-          {scope.current.categoryName ?? "Producto"} · Mercado {scope.current.marketName} ({scope.current.marketCode}) · Prueba de
-          concepto
-        </p>
-        {scope.current.productDescription && <p className="mt-2 max-w-3xl text-sm">{scope.current.productDescription}</p>}
+    <Page>
+      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <div className="text-muted-foreground mb-1 flex items-center gap-2 text-xs font-semibold">
+            <MapPin className="text-teal size-3.5" />
+            Mercado: {scope.current.marketName}
+          </div>
+          <h1 className="text-2xl font-semibold sm:text-3xl">
+            Hola, {firstName} 👋
+          </h1>
+          <p className="text-muted-foreground mt-1 text-sm">
+            Tu capacitación actual:{" "}
+            <span className="text-foreground font-semibold">
+              {scope.current.productName}
+            </span>
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Link
+            href={routes.search}
+            className={buttonVariants({ variant: "outline" })}
+          >
+            <Search className="size-4" />
+            Buscar conocimiento
+          </Link>
+          {homeCards.items[0] && (
+            <Link
+              href={routes.card(homeCards.items[0].cardId)}
+              className={buttonVariants()}
+            >
+              <FileText className="size-4" />
+              Ver fichas
+            </Link>
+          )}
+        </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {docs && (
-          <Stat title="Documentos" value={docs.length} href="/documents" hint="Fuentes cargadas para este mercado" />
-        )}
-        <Stat title="Fichas publicadas" value={published} href="/cards?status=approved" hint="Conocimiento oficial vigente" />
-        {can(actor, "cards:read_all") && (
-          <Stat
-            title="Pendientes de revisión"
-            value={byStatus.pending_review ?? 0}
-            href="/cards?status=pending_review"
-            hint="Propuestas esperando revisión humana"
-          />
-        )}
-        <Stat title="Búsqueda" value={ai.embeddings.available ? "Activa" : "No disponible"} href="/search" hint="Sobre contenido aprobado" />
+      <div className="grid gap-5 lg:grid-cols-3">
+        <Panel className="bg-navy text-navy-foreground relative overflow-hidden lg:col-span-2">
+          <div className="bg-teal/20 absolute -top-10 -right-10 size-48 rounded-full blur-2xl" />
+          <div className="relative flex flex-col gap-6 sm:flex-row sm:items-center">
+            <div className="bg-card text-card-foreground self-start rounded-full p-1 sm:self-auto">
+              <Ring value={demonstratedPct} size={112} label="demostrado" />
+            </div>
+            {program ? (
+              <div className="min-w-0 flex-1">
+                <Pill tone="teal">En curso</Pill>
+                <div className="text-navy-foreground/70 mt-2 text-xs tracking-wider uppercase">
+                  {current
+                    ? `Fase ${current.phaseOrder} · objetivo actual`
+                    : "Programa completado"}
+                </div>
+                <div className="font-display mt-1 text-xl font-semibold">
+                  {current
+                    ? `${current.code} · ${current.title}`
+                    : "Completaste todos los objetivos de tu plan"}
+                </div>
+                <p className="text-navy-foreground/80 mt-1 text-sm">
+                  {program.totals.cardsStudied}/{program.totals.cards} fichas
+                  estudiadas · {program.totals.demonstrated}/
+                  {program.totals.objectives} objetivos demostrados
+                </p>
+                <Link
+                  href={routes.training}
+                  className={buttonVariants({
+                    variant: "secondary",
+                    className: "mt-4",
+                  })}
+                >
+                  Continuar capacitación <ArrowRight className="size-4" />
+                </Link>
+              </div>
+            ) : (
+              <div className="flex-1">
+                <Pill tone="teal">No iniciado</Pill>
+                <div className="text-navy-foreground/70 mt-2 text-xs tracking-wider uppercase">
+                  Estado del programa
+                </div>
+                <div className="font-display mt-1 text-xl font-semibold">
+                  Todavía no tenés un plan de capacitación
+                </div>
+                <p className="text-navy-foreground/80 mt-1 text-sm" data-home-next>
+                  {next?.text}
+                </p>
+                {next?.href && (
+                  <Link
+                    href={next.href}
+                    className={buttonVariants({
+                      variant: "secondary",
+                      className: "mt-4",
+                    })}
+                  >
+                    {next.label} <ArrowRight className="size-4" />
+                  </Link>
+                )}
+              </div>
+            )}
+          </div>
+        </Panel>
+        <Panel>
+          <PanelTitle icon={<CalendarCheck className="text-teal size-4" />}>
+            Última sesión completada
+          </PanelTitle>
+          <p className="text-muted-foreground text-sm">
+            Aún no hay sesiones de capacitación registradas.
+          </p>
+          <div className="mt-5 grid grid-cols-2 gap-3 text-center">
+            <div className="bg-muted rounded-xl p-3">
+              <div className="font-display text-xl font-semibold">0</div>
+              <div className="text-muted-foreground text-[11px]">lecciones</div>
+            </div>
+            <div className="bg-muted rounded-xl p-3">
+              <div className="font-display text-xl font-semibold">0</div>
+              <div className="text-muted-foreground text-[11px]">
+                visitas evaluadas
+              </div>
+            </div>
+          </div>
+        </Panel>
       </div>
 
-      {can(actor, "cards:read_all") && Object.keys(byStatus).length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Fichas por estado (versión de trabajo)</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-4 text-sm">
-            {Object.entries(byStatus).map(([status, n]) => (
-              <Link key={status} href={`/cards?status=${status}`} className="hover:underline">
-                {CARD_STATUS_LABEL[status] ?? status}: <strong>{n}</strong>
+      <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="Fichas aprobadas"
+          value={homeCards.total}
+          hint="Conocimiento oficial disponible"
+          icon={<FileText className="text-teal size-4" />}
+        />
+        <Stat
+          label="Diagnóstico inicial"
+          value="—"
+          hint="Módulo pendiente"
+          icon={<ClipboardCheck className="text-teal size-4" />}
+        />
+        <Stat
+          label="Fase actual"
+          value={current ? `Fase ${current.phaseOrder}` : "—"}
+          hint={
+            current
+              ? current.code
+              : program
+                ? "Programa completado"
+                : "Sin iniciar"
+          }
+        />
+        <Stat label="Último roleplay" value="—" hint="Ver /roleplays" />
+      </div>
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-3">
+        <Panel className="lg:col-span-2">
+          <PanelTitle
+            icon={<FileText className="text-teal size-4" />}
+            action={
+              <Link
+                href={routes.search}
+                className="text-teal flex items-center gap-1 text-xs font-semibold"
+              >
+                <Search className="size-3.5" />
+                Buscar
               </Link>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-
-      {can(actor, "documents:upload") && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Servicios de IA</CardTitle>
-            <CardDescription>Configuración del servidor. Las claves nunca se envían al navegador.</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-1 text-sm">
-            <p>
-              Extracción de fichas: {ai.chat.available ? "disponible" : "no configurada"} ({ai.chat.provider} · {ai.chat.model})
+            }
+          >
+            Conocimiento aprobado
+          </PanelTitle>
+          {homeCards.total === 0 ? (
+            <p className="text-muted-foreground text-sm">
+              Todavía no hay fichas aprobadas para {scope.current.productName}{" "}
+              en tu mercado.
             </p>
-            <p>
-              Embeddings: {ai.embeddings.available ? "disponible" : "no configurado"} ({ai.embeddings.provider} ·{" "}
-              {ai.embeddings.model})
-            </p>
-          </CardContent>
-        </Card>
-      )}
-    </div>
-  );
-}
-
-function Stat({ title, value, hint, href }: { title: string; value: number | string; hint: string; href: string }) {
-  return (
-    <Link href={href}>
-      <Card className="hover:bg-muted/50 h-full transition-colors">
-        <CardHeader>
-          <CardDescription>{title}</CardDescription>
-          <CardTitle className="text-2xl">{value}</CardTitle>
-        </CardHeader>
-        <CardContent className="text-muted-foreground text-xs">{hint}</CardContent>
-      </Card>
-    </Link>
+          ) : (
+            <ul className="space-y-2">
+              {homeCards.items.map((c) => (
+                <li key={c.cardId}>
+                  <Link
+                    href={routes.card(c.cardId)}
+                    className="hover:border-teal flex items-center justify-between gap-3 rounded-lg border p-3 text-sm transition"
+                  >
+                    <span className="truncate font-medium">{c.title}</span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <UsageBadge value={c.usageClassification} />
+                      <span className="text-muted-foreground hidden text-xs sm:inline">
+                        vigente hasta {formatDay(c.expiresAt)}
+                      </span>
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+        <Panel>
+          <PanelTitle icon={<Sparkles className="text-teal size-4" />}>
+            Perfil de competencias
+          </PanelTitle>
+          <Empty
+            icon={<Sparkles className="size-5" />}
+            title="Sin datos todavía"
+            desc="Tus competencias se calcularán a partir de evaluaciones reales cuando se habiliten el diagnóstico y la capacitación."
+          />
+        </Panel>
+      </div>
+    </Page>
   );
 }

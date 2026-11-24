@@ -23,7 +23,7 @@ import {
 } from "@/modules/cards/service";
 import { uploadDocument } from "@/modules/documents/service";
 import { drainJobs } from "@/modules/processing/runner";
-import { searchKnowledge } from "@/modules/retrieval/search";
+import { loadCardTexts, searchByVector, searchInputSchema, searchKnowledge } from "@/modules/retrieval/search";
 import { loadActorByAuthUserId } from "@/modules/auth/service";
 import { users } from "@/db/schema";
 import { resetDatabase } from "../support/db";
@@ -41,7 +41,7 @@ function cardPerFragment(user: string) {
       const quote = f.content.split("\n")[0]!;
       return {
         title: `Ficha ${i}: ${quote.slice(0, 40)}`,
-        category_slug: "proceso-operativo",
+        topic: "Proceso operativo",
         main_concept: quote,
         intro_explanation: quote,
         advanced_explanation: quote,
@@ -120,6 +120,25 @@ describe("revisión y aprobación de fichas", () => {
 
     const history = await getDb().select().from(approvalRecords).where(eq(approvalRecords.cardVersionId, versionId));
     expect(history.map((h) => h.action)).toEqual(["approved"]);
+  });
+
+  it("búsqueda liviana: mismas fichas y orden, sin textos completos; loadCardTexts los completa", async () => {
+    const ids = await proposeCards(s.manager, s.mx.id, `${TEXT_SAMPLES}\nEl informe incluye el puntaje y su interpretación.`);
+    for (const id of ids) await approveVersion(s.manager, await currentVersionId(id), { usageClassification: "internal_operational", contentType: "sop" });
+    await drainJobs();
+    const query = "bloque de parafina muestras tejido";
+    const params = searchInputSchema.parse({ query, productId: s.product.id, marketId: s.mx.id });
+    const [vector] = (await embedding.embed([query])).vectors;
+    const full = await searchByVector(s.rep, params, vector!, embedding.model, { withEvidence: false });
+    const lean = await searchByVector(s.rep, params, vector!, embedding.model, { withEvidence: false, lean: true });
+    expect(full.length).toBeGreaterThan(0);
+    expect(lean.map((r) => [r.cardVersionId, r.score, r.matchedSegment, r.title])).toEqual(full.map((r) => [r.cardVersionId, r.score, r.matchedSegment, r.title]));
+    expect(new Set(full.map((r) => r.cardVersionId)).size).toBe(full.length);
+    for (const r of lean) expect(r).toMatchObject({ mainConcept: "", introExplanation: "", keyPoints: [], limitations: [] });
+    const texts = await loadCardTexts(lean.map((r) => r.cardVersionId));
+    for (const r of full) {
+      expect(texts.get(r.cardVersionId)).toEqual({ mainConcept: r.mainConcept, introExplanation: r.introExplanation, keyPoints: r.keyPoints, limitations: r.limitations });
+    }
   });
 
   it("separación por mercado: el contenido aprobado de MX no se recupera desde CO", async () => {
@@ -256,7 +275,8 @@ describe("revisión y aprobación de fichas", () => {
     expect(await search()).toHaveLength(1);
 
     // Simulate the passage of time.
-    await getDb().update(knowledgeCardVersions).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(knowledgeCardVersions.id, v));
+    // 1 h in the past (not 1 s): robust to small clock drift between Node and the DB container.
+    await getDb().update(knowledgeCardVersions).set({ expiresAt: new Date(Date.now() - 3_600_000) }).where(eq(knowledgeCardVersions.id, v));
     expect(await search()).toEqual([]);
     expect(await listCards(s.rep, { productId: s.product.id, marketId: s.mx.id })).toHaveLength(0);
     await expect(getCardDetail(s.rep, cardId!)).rejects.toMatchObject({ code: "NOT_FOUND" });

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3100",
+    "dev": "NODE_OPTIONS=--max-http-header-size=65536 next dev -p 3100",
     "build": "next build",
     "start": "next start -p 3100",
     "lint": "eslint",
@@ -12,10 +12,15 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
-    "worker": "tsx src/scripts/worker.ts",
+    "worker": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/worker.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "benchmark": "tsx src/scripts/benchmark.ts",
+    "qa:multimercado": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/setup-multimarket-qa.ts",
+    "scope:snapshot": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/scope-snapshot.ts",
+    "detector:compare": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/compare-statement-detector.ts",
+    "org:logo": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/set-org-logo.ts",
+    "demo:vacademy": "tsx -r ./tests/support/stub-server-only.cjs src/scripts/setup-vacademy-demo.ts",
     "test:e2e": "vitest run --config vitest.e2e.config.mts"
   },
   "dependencies": {
@@ -25,6 +30,7 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "drizzle-orm": "^0.45.4",
+    "jszip": "^3.10.2",
     "lucide-react": "^1.68.0",
     "mammoth": "^1.13.0",
     "next": "16.4.5",
@@ -40,6 +46,7 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
+    "@types/jszip": "^3.4.1",
     "@types/node": "^24.19.2",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",

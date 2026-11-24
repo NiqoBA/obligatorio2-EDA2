@@ -139,6 +139,25 @@ async function main() {
     throw new Error("SEED_DEMO_USERS no está permitido con APP_ENV=production");
   }
   console.log(`✓ Datos base listos: organización SouthGenetics, mercado MX, producto HER2DX, ${CATEGORIES.length} categorías, ${DEFAULT_VALIDITY_POLICIES.length} políticas de vigencia`);
+
+  const { seedPedagogy } = await import("./seed-pedagogy");
+  await seedPedagogy(db, {
+    organizationId: org.id,
+    productId: her2dx.id,
+    marketId: mx.id,
+    actorId: null,
+  });
+  console.log("✓ Programa pedagógico plantilla (diagnóstico + fases)");
+
+  const { seedRoleplay } = await import("./seed-roleplay");
+  const rp = await seedRoleplay(db, {
+    organizationId: org.id,
+    productId: her2dx.id,
+    marketId: mx.id,
+    actorId: null,
+  });
+  console.log(`✓ Escenario roleplay sintético publicado (${rp.scenarioId})`);
+
   if (!wantDemoUsers) {
     console.log("· Usuarios demo omitidos (usa SEED_DEMO_USERS=true en desarrollo).");
     return;

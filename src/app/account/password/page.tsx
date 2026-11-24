@@ -4,13 +4,20 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { requireActorOrRedirect } from "@/lib/auth/current";
+import type { Metadata } from "next";
+import { getCurrentActor, requireActorOrRedirect } from "@/lib/auth/current";
+import { brandFor } from "@/lib/brand";
 import { changePasswordAction } from "./actions";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const brand = brandFor(await getCurrentActor());
+  return { title: `Cambiar contraseña · ${brand.name}`, ...(brand.key === "vacademy" ? { icons: { icon: "/brand/vacademy.svg" } } : {}) };
+}
 
 export default async function ChangePasswordPage() {
   const actor = await requireActorOrRedirect({ allowPendingPassword: true });
   return (
-    <main className="bg-muted/40 flex flex-1 items-center justify-center p-4">
+    <main className="bg-sidebar flex flex-1 items-center justify-center p-4">
       <Card className="w-full max-w-sm">
         <CardHeader>
           <CardTitle>Cambiar contraseña</CardTitle>

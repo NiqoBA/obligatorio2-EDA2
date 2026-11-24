@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { userMarketAssignments, userPermissionGrants, users } from "@/db/schema";
+import { organizations, userMarketAssignments, userPermissionGrants, users } from "@/db/schema";
 import { recordAudit } from "@/modules/audit/service";
 import { type Actor, isGrantable } from "./permissions";
 
@@ -10,32 +10,32 @@ import { type Actor, isGrantable } from "./permissions";
  * Returns null if the user has no active application profile.
  */
 export async function loadActorByAuthUserId(authUserId: string): Promise<Actor | null> {
-  const db = getDb();
-  const [user] = await db
-    .select()
+  // One round-trip: profile + organization + market assignments + grants (runs on every authenticated request).
+  const [row] = await getDb()
+    .select({
+      user: users,
+      orgName: organizations.name,
+      orgLogoUrl: organizations.logoUrl,
+      marketIds: sql<string[]>`coalesce((select array_agg(${userMarketAssignments.marketId}::text) from ${userMarketAssignments} where ${userMarketAssignments.userId} = "users"."id"), '{}'::text[])`,
+      permissions: sql<string[]>`coalesce((select array_agg(${userPermissionGrants.permission}::text) from ${userPermissionGrants} where ${userPermissionGrants.userId} = "users"."id"), '{}'::text[])`,
+    })
     .from(users)
+    .innerJoin(organizations, eq(organizations.id, users.organizationId))
     .where(and(eq(users.authUserId, authUserId), eq(users.isActive, true)))
     .limit(1);
-  if (!user) return null;
-  const [assignments, grants] = await Promise.all([
-    db
-      .select({ marketId: userMarketAssignments.marketId })
-      .from(userMarketAssignments)
-      .where(eq(userMarketAssignments.userId, user.id)),
-    db
-      .select({ permission: userPermissionGrants.permission })
-      .from(userPermissionGrants)
-      .where(eq(userPermissionGrants.userId, user.id)),
-  ]);
+  if (!row) return null;
+  const user = row.user;
   return {
     userId: user.id,
     organizationId: user.organizationId,
     email: user.email,
     name: user.name,
     role: user.role,
-    marketIds: assignments.map((a) => a.marketId),
-    grants: grants.map((g) => g.permission).filter(isGrantable),
+    marketIds: row.marketIds,
+    grants: row.permissions.filter(isGrantable),
     mustChangePassword: user.mustChangePassword,
+    brand: user.uiBrand ?? null,
+    organization: { name: row.orgName, logoUrl: row.orgLogoUrl ?? null },
   };
 }
 

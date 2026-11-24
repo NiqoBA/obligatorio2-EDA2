@@ -6,6 +6,18 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   serverExternalPackages: ["pg", "unpdf", "mammoth"],
   poweredByHeader: false,
+  // Routes renamed in the UX integration sprint (keep old links working).
+  async redirects() {
+    return [
+      { source: "/documents", destination: "/gerente/conocimiento", permanent: false },
+      { source: "/documents/:id", destination: "/gerente/conocimiento/:id", permanent: false },
+      { source: "/cards", destination: "/gerente/fichas", permanent: false },
+      { source: "/cards/:id/edit", destination: "/fichas/:id/editar", permanent: false },
+      { source: "/cards/:id", destination: "/fichas/:id", permanent: false },
+      { source: "/search", destination: "/busqueda", permanent: false },
+      { source: "/references", destination: "/gerente/conocimiento/referencias", permanent: false },
+    ];
+  },
   async headers() {
     return [
       {
@@ -14,7 +26,7 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+          { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" },
         ],
       },
     ];

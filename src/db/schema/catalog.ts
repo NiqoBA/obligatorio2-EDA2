@@ -31,6 +31,8 @@ export const products = pgTable(
     name: text("name").notNull(),
     /** Neutral internal description. Not an authorized message. */
     internalDescription: text("internal_description"),
+    /** Base language of the product's content (BCP 47). NULL = the market's locale (legacy). */
+    baseLocale: text("base_locale"),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -64,7 +66,7 @@ export const productMarkets = pgTable(
   ],
 );
 
-/** Thematic taxonomy used to categorize knowledge cards. */
+/** Topics that group knowledge cards (organization-wide or proposed by the AI per product). */
 export const knowledgeCategories = pgTable(
   "knowledge_categories",
   {
@@ -72,13 +74,21 @@ export const knowledgeCategories = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
+    /**
+     * Product the topic was found in (free topics proposed by the AI). NULL = organization-wide
+     * category (the ones that existed before free topics), offered for every product.
+     */
+    productId: uuid("product_id").references(() => products.id, { onDelete: "cascade" }),
     slug: text("slug").notNull(),
     name: text("name").notNull(),
     description: text("description"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex("knowledge_categories_org_slug_uq").on(t.organizationId, t.slug)],
+  (t) => [
+    uniqueIndex("knowledge_categories_org_slug_uq").on(t.organizationId, t.slug),
+    index("knowledge_categories_product_idx").on(t.organizationId, t.productId),
+  ],
 );
 
 /**

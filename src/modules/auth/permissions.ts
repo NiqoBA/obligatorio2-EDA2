@@ -13,11 +13,17 @@ export interface Actor {
   /** Permissions granted individually on top of the role (see GRANTABLE_PERMISSIONS). */
   grants: GrantablePermission[];
   mustChangePassword: boolean;
+  /** White-label brand of the authenticated UI, from the account row (never from the client). */
+  brand?: "vacademy" | null;
+  /** The user's organization as shown in the UI (name and optional logo), from our own tables. */
+  organization?: { name: string; logoUrl: string | null };
 }
 
 /** Permissions obtained through the user's role. */
 export const ROLE_PERMISSIONS = {
   "catalog:read": ["admin", "manager", "representative"],
+  /** Add products to the catalog (only in the user's own markets). */
+  "catalog:manage": ["admin", "manager"],
   "documents:read": ["admin", "manager"],
   "documents:upload": ["admin", "manager"],
   "documents:reprocess": ["admin", "manager"],
@@ -39,6 +45,22 @@ export const ROLE_PERMISSIONS = {
   "users:manage": ["admin"],
   "policies:manage": ["admin"],
   "audit:read": ["admin"],
+  /** Create/edit learning programs and curriculum proposals. */
+  "learning:manage": ["admin", "manager"],
+  /** Take diagnostics, use coach, view own progress. */
+  "learning:participate": ["admin", "manager", "representative"],
+  /** Publish assessment blueprints and program versions. */
+  "learning:publish": ["admin", "manager"],
+  /** Manage commercial claims (phrase-level). */
+  "claims:manage": ["admin"],
+  /** Create/edit roleplay scenarios. */
+  "roleplay:manage": ["admin", "manager"],
+  /** Publish scenario versions. */
+  "roleplay:publish": ["admin", "manager"],
+  /** Practice/evaluated simulations. */
+  "roleplay:participate": ["admin", "manager", "representative"],
+  /** View team roleplay results. */
+  "roleplay:review": ["admin", "manager"],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof ROLE_PERMISSIONS;

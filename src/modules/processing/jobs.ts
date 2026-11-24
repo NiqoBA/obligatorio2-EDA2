@@ -82,19 +82,32 @@ async function failExhaustedJobs(): Promise<void> {
 }
 
 export async function heartbeat(jobId: string, workerId: string, stage?: string): Promise<void> {
-  await getDb()
-    .update(processingJobs)
-    .set({
-      lockedUntil: sql`now() + (${LEASE_MINUTES} || ' minutes')::interval`,
-      ...(stage ? { stage } : {}),
-    })
-    .where(and(eq(processingJobs.id, jobId), eq(processingJobs.lockedBy, workerId)));
+  try {
+    await getDb()
+      .update(processingJobs)
+      .set({
+        lockedUntil: sql`now() + (${LEASE_MINUTES} || ' minutes')::interval`,
+        ...(stage ? { stage } : {}),
+      })
+      .where(and(eq(processingJobs.id, jobId), eq(processingJobs.lockedBy, workerId)));
+  } catch {
+    // Direct/script runs may use a synthetic job id; never abort consolidation on heartbeat.
+  }
 }
 
 export async function completeJob(jobId: string, result: Record<string, unknown>, stage = "completed"): Promise<void> {
   await getDb()
     .update(processingJobs)
-    .set({ status: "succeeded", stage, result, finishedAt: new Date(), lockedUntil: null, lastError: null })
+    // Merge instead of replace: job inputs stored in `result` (e.g. batchId, mode) must survive
+    // completion — budget accounting identifies a batch's AI spend through them.
+    .set({
+      status: "succeeded",
+      stage,
+      result: sql`coalesce(${processingJobs.result}, '{}'::jsonb) || ${JSON.stringify(result)}::jsonb`,
+      finishedAt: new Date(),
+      lockedUntil: null,
+      lastError: null,
+    })
     .where(eq(processingJobs.id, jobId));
 }
 

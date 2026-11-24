@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, count, desc, eq, inArray, isNull, max } from "drizzle-orm";
+import { type AudienceFilter } from "@/lib/audience";
+import { and, asc, count, desc, eq, inArray, isNull, max } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db/client";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@/db/schema";
 import { getEnv } from "@/lib/env";
 import { DomainError, errorMessage } from "@/lib/errors";
+import { audienceFilter, requireAudienceAccess, requireAudienceWrite, visibleIn } from "@/modules/catalog/audience";
 import { recordAudit } from "@/modules/audit/service";
 import { type Actor, requireMarketAccess, requireOrganization, requirePermission } from "@/modules/auth/permissions";
 import { enqueueJob, hasActiveJob } from "@/modules/processing/jobs";
@@ -72,7 +74,7 @@ async function findDuplicate(organizationId: string, productId: string, marketId
         eq(documentVersions.sha256, hash),
         eq(documents.organizationId, organizationId),
         eq(documents.productId, productId),
-        eq(documents.marketId, marketId),
+        visibleIn(documents, marketId),
         isNull(documents.archivedAt),
       ),
     )
@@ -195,7 +197,7 @@ export async function uploadNewVersion(
   meta: { ipAddress?: string | null } = {},
 ) {
   requirePermission(actor, "documents:upload");
-  const doc = await getDocumentForActor(actor, documentId);
+  const doc = await getDocumentForActor(actor, documentId, "write");
   if (doc.archivedAt) throw new DomainError("INVALID_STATE", "El documento está archivado");
 
   const f = validateFile(file);
@@ -253,11 +255,13 @@ export async function uploadNewVersion(
   }
 }
 
-async function getDocumentForActor(actor: Actor, documentId: string) {
+/** `mode`: "read" (visible in one of the actor's markets) or "write" (actor holds its whole audience). */
+async function getDocumentForActor(actor: Actor, documentId: string, mode: "read" | "write") {
   const [doc] = await getDb().select().from(documents).where(eq(documents.id, documentId)).limit(1);
   if (!doc) throw new DomainError("NOT_FOUND", "Documento no encontrado");
   requireOrganization(actor, doc.organizationId);
-  requireMarketAccess(actor, doc.marketId);
+  if (mode === "write") await requireAudienceWrite(actor, doc);
+  else await requireAudienceAccess(actor, doc);
   return doc;
 }
 
@@ -267,7 +271,7 @@ export async function reprocessVersion(actor: Actor, versionId: string, meta: { 
   const db = getDb();
   const [version] = await db.select().from(documentVersions).where(eq(documentVersions.id, versionId)).limit(1);
   if (!version) throw new DomainError("NOT_FOUND", "Versión no encontrada");
-  const doc = await getDocumentForActor(actor, version.documentId);
+  const doc = await getDocumentForActor(actor, version.documentId, "write");
   if (version.status === "processed") {
     throw new DomainError("INVALID_STATE", "Esta versión ya fue procesada completamente");
   }
@@ -295,7 +299,7 @@ export async function reprocessVersion(actor: Actor, versionId: string, meta: { 
   });
 }
 
-export async function listDocuments(actor: Actor, filters: { productId: string; marketId: string }) {
+export async function listDocuments(actor: Actor, filters: { productId: string; marketId: string; audience?: AudienceFilter }) {
   requirePermission(actor, "documents:read");
   requireMarketAccess(actor, filters.marketId);
   const db = getDb();
@@ -307,11 +311,11 @@ export async function listDocuments(actor: Actor, filters: { productId: string; 
       and(
         eq(documents.organizationId, actor.organizationId),
         eq(documents.productId, filters.productId),
-        eq(documents.marketId, filters.marketId),
+        audienceFilter(documents, actor, filters.marketId, filters.audience),
         isNull(documents.archivedAt),
       ),
     )
-    .orderBy(desc(documents.createdAt));
+    .orderBy(desc(documents.createdAt), asc(documents.id));
 
   const versionIds = rows.map((r) => r.version?.id).filter((id): id is string => !!id);
   const cardCounts = versionIds.length
@@ -326,7 +330,7 @@ export async function listDocuments(actor: Actor, filters: { productId: string; 
         .select()
         .from(processingJobs)
         .where(inArray(processingJobs.documentVersionId, versionIds))
-        .orderBy(desc(processingJobs.createdAt))
+        .orderBy(desc(processingJobs.createdAt), asc(processingJobs.id))
     : [];
 
   return rows.map((r) => ({
@@ -339,18 +343,18 @@ export async function listDocuments(actor: Actor, filters: { productId: string; 
 
 export async function getDocumentDetail(actor: Actor, documentId: string) {
   requirePermission(actor, "documents:read");
-  const doc = await getDocumentForActor(actor, documentId);
+  const doc = await getDocumentForActor(actor, documentId, "read");
   const db = getDb();
   const versions = await db
     .select({ version: documentVersions, uploadedBy: users.name })
     .from(documentVersions)
     .innerJoin(users, eq(users.id, documentVersions.uploadedById))
     .where(eq(documentVersions.documentId, documentId))
-    .orderBy(desc(documentVersions.versionNumber));
+    .orderBy(desc(documentVersions.versionNumber), asc(documentVersions.id));
   const versionIds = versions.map((v) => v.version.id);
 
   const [jobs, chunkCounts, cards, references] = await Promise.all([
-    db.select().from(processingJobs).where(inArray(processingJobs.documentVersionId, versionIds)).orderBy(desc(processingJobs.createdAt)),
+    db.select().from(processingJobs).where(inArray(processingJobs.documentVersionId, versionIds)).orderBy(desc(processingJobs.createdAt), asc(processingJobs.id)),
     db
       .select({ versionId: documentChunks.documentVersionId, n: count() })
       .from(documentChunks)
@@ -391,10 +395,10 @@ export async function getVersionChunks(actor: Actor, versionId: string) {
   const db = getDb();
   const [version] = await db.select().from(documentVersions).where(eq(documentVersions.id, versionId)).limit(1);
   if (!version) throw new DomainError("NOT_FOUND", "Versión no encontrada");
-  await getDocumentForActor(actor, version.documentId);
+  await getDocumentForActor(actor, version.documentId, "read");
   return db
     .select()
     .from(documentChunks)
     .where(eq(documentChunks.documentVersionId, versionId))
-    .orderBy(documentChunks.chunkIndex);
+    .orderBy(documentChunks.chunkIndex, asc(documentChunks.id));
 }

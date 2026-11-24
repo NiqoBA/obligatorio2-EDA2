@@ -1,9 +1,10 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
 import { bibliographicReferences, documentChunks, documentVersions, documents, users } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
 import { recordAudit } from "@/modules/audit/service";
 import { type Actor, requireMarketAccess, requireOrganization, requirePermission } from "@/modules/auth/permissions";
+import { requireAudienceWrite, visibleIn } from "@/modules/catalog/audience";
 import { locatorFor } from "@/modules/documents/chunking";
 
 /** References found in documents of the given product/market, with their provenance. */
@@ -33,10 +34,10 @@ export async function listReferences(actor: Actor, scope: { productId: string; m
       and(
         eq(bibliographicReferences.organizationId, actor.organizationId),
         eq(documents.productId, scope.productId),
-        eq(documents.marketId, scope.marketId),
+        visibleIn(documents, scope.marketId),
       ),
     )
-    .orderBy(desc(bibliographicReferences.createdAt));
+    .orderBy(desc(bibliographicReferences.createdAt), asc(bibliographicReferences.id));
   return rows.map((r) => ({ ...r, locator: r.chunk ? locatorFor(r.chunk) : null }));
 }
 
@@ -45,14 +46,18 @@ export async function markReferenceVerified(actor: Actor, referenceId: string, m
   requirePermission(actor, "cards:review");
   const db = getDb();
   const [row] = await db
-    .select({ reference: bibliographicReferences, marketId: documents.marketId })
+    .select({
+      reference: bibliographicReferences,
+      marketId: documents.marketId,
+      doc: { productId: documents.productId, marketId: documents.marketId, scope: documents.scope, audienceMarketIds: documents.audienceMarketIds },
+    })
     .from(bibliographicReferences)
     .innerJoin(documentVersions, eq(documentVersions.id, bibliographicReferences.documentVersionId))
     .innerJoin(documents, eq(documents.id, documentVersions.documentId))
     .where(eq(bibliographicReferences.id, referenceId));
   if (!row) throw new DomainError("NOT_FOUND", "Referencia no encontrada");
   requireOrganization(actor, row.reference.organizationId);
-  requireMarketAccess(actor, row.marketId);
+  await requireAudienceWrite(actor, row.doc);
   if (row.reference.isVerified) return;
   await db.transaction(async (tx) => {
     await tx

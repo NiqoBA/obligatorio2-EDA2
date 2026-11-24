@@ -31,7 +31,7 @@ describe("reglas de aprobación", () => {
   });
 
   it("no se puede aprobar sin clasificación real", () => {
-    expect(() => assertCanApprove(actor("manager"), pending, { usageClassification: "pending_review" })).toThrow(/Educativo científico/);
+    expect(() => assertCanApprove(actor("manager"), pending, { usageClassification: "pending_review" })).toThrow(/Capacitación/);
   });
 
   it("aprobación científica ≠ autorización comercial: aprobar nunca asigna uso comercial", () => {
@@ -126,7 +126,7 @@ describe("validación de la salida de IA", () => {
   const stats = () => ({ evidenceProposed: 0, evidenceRejected: 0, cardsDiscardedNoEvidence: 0, cardsDiscardedIncomplete: 0 });
   const baseCard = {
     title: "Tipo de muestra",
-    category_slug: "proceso-operativo",
+    topic: "  proceso operativo  ",
     main_concept: "Formato de muestra requerido",
     intro_explanation: "Explicación introductoria.",
     advanced_explanation: "Explicación avanzada.",
@@ -150,12 +150,11 @@ describe("validación de la salida de IA", () => {
         ],
       },
       byFragment,
-      new Map([["proceso-operativo", "cat-1"]]),
       s,
     );
     expect(card?.evidence).toHaveLength(1);
     expect(card?.evidence[0]).toMatchObject({ chunkId: "chunk-1", locator: "p. 3" });
-    expect(card?.categoryId).toBe("cat-1");
+    expect(card?.topic).toBe("Proceso operativo");
     expect(card?.keyPoints).toEqual(["punto"]);
     expect(s.evidenceRejected).toBe(2);
   });
@@ -165,7 +164,6 @@ describe("validación de la salida de IA", () => {
     const card = validateCard(
       { ...baseCard, evidence: [{ fragment_id: "F0", quote: "Texto que no existe en el documento original." }] },
       byFragment,
-      new Map(),
       s,
     );
     expect(card).toBeNull();
@@ -201,7 +199,7 @@ describe("validación de la salida de IA", () => {
         marketName: "México",
         documentTitle: "Doc",
         documentType: "faq",
-        categories: [],
+        topics: [],
         windowIndex: 0,
         windowCount: 1,
       },

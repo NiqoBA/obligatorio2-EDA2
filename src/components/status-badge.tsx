@@ -1,55 +1,63 @@
-import { Badge } from "@/components/ui/badge";
-import { CARD_STATUS_LABEL, JOB_STATUS_LABEL, USAGE_LABEL, VALIDITY_LABEL, VERSION_STATUS_LABEL } from "@/lib/labels";
-import { cn } from "@/lib/utils";
+import { Pill, type Tone } from "@/components/kit";
+import {
+  CARD_STATUS_LABEL,
+  CONFIDENTIALITY_LABEL,
+  JOB_STATUS_LABEL,
+  USAGE_LABEL,
+  VALIDITY_LABEL,
+  VERSION_STATUS_LABEL,
+} from "@/lib/labels";
 
-const TONE: Record<string, string> = {
-  // positive
-  approved: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
-  processed: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
-  succeeded: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
-  // attention
-  pending_review: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
-  text_only: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
-  empty: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
-  // in progress
-  uploaded: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200",
-  processing: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200",
-  queued: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200",
-  running: "bg-sky-100 text-sky-900 dark:bg-sky-950 dark:text-sky-200",
-  // negative
-  rejected: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200",
-  failed: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200",
+/* Real domain states rendered with the mockup's Pill styles. */
+
+const STATUS_TONE: Record<string, Tone> = {
+  approved: "success",
+  processed: "success",
+  succeeded: "success",
+  pending_review: "warning",
+  text_only: "warning",
+  empty: "warning",
+  draft: "navy",
+  uploaded: "info",
+  processing: "info",
+  queued: "info",
+  running: "info",
+  rejected: "danger",
+  failed: "danger",
+  archived: "muted",
+  superseded: "muted",
+  cancelled: "muted",
 };
 
 export function StatusBadge({ kind, value }: { kind: "card" | "version" | "job"; value: string }) {
   const label = (kind === "card" ? CARD_STATUS_LABEL : kind === "version" ? VERSION_STATUS_LABEL : JOB_STATUS_LABEL)[value] ?? value;
-  return (
-    <Badge variant="secondary" className={cn(TONE[value])}>
-      {label}
-    </Badge>
-  );
+  return <Pill tone={STATUS_TONE[value] ?? "muted"}>{label}</Pill>;
 }
 
-const VALIDITY_TONE: Record<string, string> = {
-  in_force: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
-  expiring_soon: "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200",
-  expired: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200",
-  invalidated: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200",
+const VALIDITY_TONE: Record<string, Tone> = {
+  in_force: "success",
+  expiring_soon: "warning",
+  expired: "danger",
+  invalidated: "danger",
 };
 
 export function ValidityBadge({ value }: { value: string }) {
   if (value === "not_approved") return null;
-  return (
-    <Badge variant="secondary" className={cn(VALIDITY_TONE[value])}>
-      {VALIDITY_LABEL[value] ?? value}
-    </Badge>
-  );
+  return <Pill tone={VALIDITY_TONE[value] ?? "muted"}>{VALIDITY_LABEL[value] ?? value}</Pill>;
 }
 
+/** Usage classification (mockup "categoría": educativo / interno / comercial). */
+export const USAGE_TONE: Record<string, Tone> = {
+  scientific_educational: "teal",
+  internal_operational: "navy",
+  commercial_authorized: "info",
+  pending_review: "muted",
+};
+
 export function UsageBadge({ value }: { value: string }) {
-  return (
-    <Badge variant="outline" className={cn(value === "commercial_authorized" && "border-violet-400 text-violet-800 dark:text-violet-300")}>
-      {USAGE_LABEL[value] ?? value}
-    </Badge>
-  );
+  return <Pill tone={USAGE_TONE[value] ?? "muted"}>{USAGE_LABEL[value] ?? value}</Pill>;
+}
+
+export function ConfidentialityBadge({ value }: { value: string }) {
+  return <Pill tone={value === "confidential" ? "danger" : value === "internal" ? "navy" : "muted"}>{CONFIDENTIALITY_LABEL[value] ?? value}</Pill>;
 }

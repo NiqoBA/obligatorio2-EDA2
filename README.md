@@ -27,11 +27,11 @@ Navegador ──► Next.js (UI + Server Actions + Route Handlers)
 
 | Módulo | Estado |
 |---|---|
-| 1. Knowledge Management | **Implementado** (este sprint) |
-| 2. Assessment Engine | Contemplado, no implementado |
-| 3. AI Training Coach | Contemplado: consumirá `searchKnowledge()` (solo contenido oficial con citas) |
-| 4. Medical Roleplay Engine | Contemplado, no implementado |
-| 5. Analytics & Supervision | Contemplado: `audit_logs` y `ai_invocations` ya registran actividad |
+| 1. Knowledge Management | **Implementado** (backend + UI Lovable) |
+| 2. Assessment Engine | Placeholder en `/diagnostico`; motor pendiente |
+| 3. AI Training Coach | Placeholder en `/capacitacion`; motor LLM pendiente |
+| 4. Medical Roleplay Engine | Placeholder en `/roleplays`; motor pendiente |
+| 5. Analytics & Supervision | Dashboard con métricas reales de conocimiento/equipo; capacitación pendiente |
 | Investigación externa | Solo contratos e interfaces (`src/modules/research/types.ts`) y tablas |
 
 ### Estructura
@@ -40,8 +40,10 @@ Navegador ──► Next.js (UI + Server Actions + Route Handlers)
 src/
   app/                    UI (App Router). Solo llama a servicios.
     login/                Inicio de sesión (Supabase Auth)
-    (app)/                Páginas autenticadas: inicio, documentos, fichas, referencias, búsqueda
+    (app)/                Shell por rol: gerente (conocimiento, fichas, equipo) y representante
+                          (inicio, diagnóstico, coach, roleplays, progreso). Rutas en español.
     api/documents/        Carga multipart de documentos (Route Handler)
+  components/             Kit visual Lovable (Panel, Pill, Shell) + shadcn/ui
   proxy.ts                Refresco de sesión Supabase + redirección optimista a /login
   db/
     schema/               Modelo de datos Drizzle (acceso, catálogo, documentos, conocimiento, operaciones)
@@ -60,6 +62,10 @@ src/
     retrieval/            Indexación y búsqueda semántica oficial
     references/           Referencias bibliográficas
     research/             Contratos del motor de investigación (sin implementación)
+    learning/             Contratos del coach (sin motor LLM)
+    assessment/           Contratos del diagnóstico (sin motor real)
+    roleplay/             Contratos de roleplay (sin evaluador real)
+    supervision/          Métricas reales de equipo y conocimiento
   scripts/worker.ts       Worker en segundo plano
 drizzle/                  Migraciones SQL versionadas
 tests/                    unit / integration / live
@@ -167,11 +173,10 @@ archivado y modelo de embeddings vigente.
 
 ## Pendiente (siguientes sprints)
 
+- Motores reales de coach, diagnóstico y roleplay (las UIs ya existen como preview demostrativa).
 - Invitación por email (requiere SMTP propio en Supabase); hoy: alta con contraseña temporal.
 - Notificaciones de vencimiento próximo (hoy: filtro «Vence pronto» en Fichas).
-- Creación manual de fichas desde cero y edición de evidencia (hoy: se edita el contenido y se hereda la evidencia).
-- OCR para PDF escaneados (hoy se detectan y se informa).
-- Visor del documento original (descarga firmada desde Storage).
+- Creación manual de fichas desde cero y edición de evidencia.
+- OCR para PDF escaneados; visor del documento original.
 - Búsqueda híbrida (léxica + vectorial) y re-ranking.
 - Motor de investigación externa (contratos listos; falta un proveedor real configurable).
-- Módulos 2–5 (evaluaciones, coach, roleplay, analítica).

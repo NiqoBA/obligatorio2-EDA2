@@ -3,6 +3,8 @@ import { hostname } from "node:os";
 import { errorMessage, isDomainError } from "@/lib/errors";
 import { AiProviderError } from "@/modules/ai/types";
 import { indexCardVersion } from "@/modules/retrieval/indexer";
+import { runBatchConsolidation } from "@/modules/import/consolidate";
+import { runConflictScan } from "@/modules/import/conflicts";
 import { claimNextJob, completeJob, failJob, type ProcessingJob } from "./jobs";
 import { runIngestion } from "./ingestion";
 
@@ -23,6 +25,22 @@ async function runJob(job: ProcessingJob, workerId: string): Promise<void> {
       }
       const result = await indexCardVersion(job.cardVersionId, { organizationId: job.organizationId, processingJobId: job.id });
       await completeJob(job.id, result);
+      return;
+    }
+    if (job.kind === "batch_consolidate") {
+      const result = await runBatchConsolidation(job, workerId);
+      await completeJob(job.id, result);
+      return;
+    }
+    if (job.kind === "batch_conflict_scan") {
+      void workerId;
+      const result = await runConflictScan(job);
+      await completeJob(job.id, result);
+      return;
+    }
+    if (job.kind === "batch_classify") {
+      // Classification runs inline during document_ingestion; this kind is reserved.
+      await completeJob(job.id, { skipped: true, reason: "handled_in_ingestion" });
       return;
     }
     await failJob(job, `Tipo de trabajo desconocido: ${String(job.kind)}`, false);
@@ -66,4 +84,9 @@ export function kickJobs(): Promise<number> {
       });
   }
   return draining;
+}
+
+/** Resolves when no in-process drain is running (used by tests before wiping the database). */
+export async function waitForJobsIdle(): Promise<void> {
+  while (draining) await draining.catch(() => 0);
 }

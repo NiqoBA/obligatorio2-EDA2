@@ -19,7 +19,13 @@ import {
 } from "@/modules/cards/service";
 import { reprocessVersion } from "@/modules/documents/service";
 import { kickJobs } from "@/modules/processing/runner";
+import { routes } from "@/lib/routes";
 import { markReferenceVerified } from "@/modules/references/service";
+
+function revalidateCard(cardId: string) {
+  revalidatePath(`/fichas/${cardId}`);
+  revalidatePath(routes.cardsReview);
+}
 
 const str = (fd: FormData, key: string) => String(fd.get(key) ?? "");
 const lines = (fd: FormData, key: string) =>
@@ -33,7 +39,7 @@ export async function reprocessAction(_: ActionState, fd: FormData): Promise<Act
     const actor = await requireActor();
     await reprocessVersion(actor, str(fd, "versionId"), { ipAddress: await clientIp() });
     after(() => kickJobs());
-    revalidatePath(`/documents/${str(fd, "documentId")}`);
+    revalidatePath(routes.document(str(fd, "documentId")));
     return "Reprocesamiento en cola.";
   });
 }
@@ -53,8 +59,8 @@ export async function approveAction(_: ActionState, fd: FormData): Promise<Actio
       { ipAddress: await clientIp() },
     );
     after(() => kickJobs());
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
-    return "Aprobación científica registrada: versión publicada. La indexación semántica comenzó en segundo plano.";
+    revalidateCard(str(fd, "cardId"));
+    return "Aprobación de contenido registrada: versión publicada. La indexación semántica comenzó en segundo plano.";
   });
 }
 
@@ -67,7 +73,7 @@ export async function authorizeCommercialAction(_: ActionState, fd: FormData): P
       { notes: str(fd, "notes") || undefined, confirm: (fd.get("confirm") === "on") as true },
       { ipAddress: await clientIp() },
     );
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return "Autorización comercial registrada.";
   });
 }
@@ -81,7 +87,7 @@ export async function revalidateAction(_: ActionState, fd: FormData): Promise<Ac
       { expiresAt: str(fd, "expiresAt") || undefined, notes: str(fd, "notes") || undefined },
       { ipAddress: await clientIp() },
     );
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return `Revalidada. Vigente hasta ${expiresAt.toISOString().slice(0, 10)}.`;
   });
 }
@@ -90,7 +96,7 @@ export async function invalidateAction(_: ActionState, fd: FormData): Promise<Ac
   return runAction(async () => {
     const actor = await requireActor();
     await invalidateVersion(actor, str(fd, "versionId"), str(fd, "reason"), { ipAddress: await clientIp() });
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return "Versión invalidada: ya no forma parte del conocimiento oficial.";
   });
 }
@@ -117,7 +123,7 @@ export async function rejectAction(_: ActionState, fd: FormData): Promise<Action
   return runAction(async () => {
     const actor = await requireActor();
     await rejectVersion(actor, str(fd, "versionId"), str(fd, "notes"), { ipAddress: await clientIp() });
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return "Versión rechazada.";
   });
 }
@@ -126,7 +132,7 @@ export async function submitAction(_: ActionState, fd: FormData): Promise<Action
   return runAction(async () => {
     const actor = await requireActor();
     await submitForReview(actor, str(fd, "versionId"), { ipAddress: await clientIp() });
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return "Enviada a revisión.";
   });
 }
@@ -135,7 +141,7 @@ export async function archiveAction(_: ActionState, fd: FormData): Promise<Actio
   return runAction(async () => {
     const actor = await requireActor();
     await archiveCard(actor, str(fd, "cardId"), str(fd, "notes"), { ipAddress: await clientIp() });
-    revalidatePath(`/cards/${str(fd, "cardId")}`);
+    revalidateCard(str(fd, "cardId"));
     return "Ficha archivada y retirada del conocimiento oficial.";
   });
 }
@@ -167,14 +173,14 @@ export async function editCardAction(_: ActionState, fd: FormData): Promise<Acti
     );
   });
   if (state.error) return state;
-  redirect(`/cards/${cardId}`);
+  redirect(routes.card(cardId));
 }
 
 export async function verifyReferenceAction(_: ActionState, fd: FormData): Promise<ActionState> {
   return runAction(async () => {
     const actor = await requireActor();
     await markReferenceVerified(actor, str(fd, "referenceId"), { ipAddress: await clientIp() });
-    revalidatePath("/references");
+    revalidatePath(routes.references);
     return "Referencia marcada como verificada.";
   });
 }
@@ -184,7 +190,26 @@ export async function requeueIndexesAction(_: ActionState, fd: FormData): Promis
     const actor = await requireActor();
     const { queued } = await requeueMissingIndexes(actor, str(fd, "marketId"));
     after(() => kickJobs());
-    revalidatePath("/search");
+    revalidatePath(routes.search);
     return queued === 0 ? "Todas las fichas publicadas ya están indexadas." : `${queued} ficha(s) en cola de indexación.`;
+  });
+}
+
+export async function bulkApproveAction(_: ActionState, fd: FormData): Promise<ActionState> {
+  return runAction(async () => {
+    const actor = await requireActor();
+    if (fd.get("confirm") !== "on") throw new Error("Confirmá la aprobación en bloque.");
+    const { bulkApprovePendingCards } = await import("@/modules/cards/bulk-approve");
+    const r = await bulkApprovePendingCards(
+      actor,
+      { productId: str(fd, "productId"), marketId: str(fd, "marketId") },
+      { confirmCount: Number(str(fd, "confirmCount")), notes: str(fd, "notes") || undefined },
+      { ipAddress: await clientIp() },
+    );
+    after(() => kickJobs());
+    revalidatePath(routes.cardsReview);
+    revalidatePath("/gerente");
+    const failed = r.failed.length ? ` ${r.failed.length} no pudieron aprobarse (ver auditoría).` : "";
+    return `${r.approved} fichas aprobadas y publicadas como conocimiento oficial (sin autorización comercial). ${r.excluded} quedaron para decisión individual.${failed}`;
   });
 }

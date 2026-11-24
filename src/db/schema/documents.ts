@@ -1,5 +1,5 @@
 import { type AnyPgColumn, boolean, index, integer, pgTable, smallint, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import { createdAt, id, tsz, updatedAt } from "./_shared";
+import { createdAt, id, tsz, updatedAt, contentScopeColumns } from "./_shared";
 import { markets, organizations, users } from "./access";
 import { products } from "./catalog";
 import { documentConfidentiality, documentType, documentVersionStatus, referenceOrigin, sourceType } from "./enums";
@@ -43,6 +43,7 @@ export const documents = pgTable(
     marketId: uuid("market_id")
       .notNull()
       .references(() => markets.id, { onDelete: "restrict" }),
+    ...contentScopeColumns(),
     sourceId: uuid("source_id").references(() => sources.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     documentType: documentType("document_type").notNull(),

@@ -10,7 +10,7 @@ import {
   uuid,
   vector,
 } from "drizzle-orm/pg-core";
-import { createdAt, id, tsz, updatedAt } from "./_shared";
+import { createdAt, id, tsz, updatedAt, contentScopeColumns } from "./_shared";
 import { markets, organizations, users } from "./access";
 import { knowledgeCategories, products } from "./catalog";
 import { bibliographicReferences, documentChunks, documentVersions, sources } from "./documents";
@@ -23,6 +23,8 @@ import {
   evidenceKind,
   usageClassification,
 } from "./enums";
+
+export type SupersededReason = "consolidation" | "duplicate_consolidation";
 
 /** Fixed vector size. Changing it requires a migration and re-indexing. */
 export const EMBEDDING_DIMENSIONS = 1536;
@@ -46,6 +48,7 @@ export const knowledgeCards = pgTable(
     marketId: uuid("market_id")
       .notNull()
       .references(() => markets.id, { onDelete: "restrict" }),
+    ...contentScopeColumns(),
     currentVersionId: uuid("current_version_id").references((): AnyPgColumn => knowledgeCardVersions.id, {
       onDelete: "set null",
     }),
@@ -57,12 +60,25 @@ export const knowledgeCards = pgTable(
       onDelete: "set null",
     }),
     archivedAt: tsz("archived_at"),
+    /**
+     * Set when this card was incorporated into a consolidated card (or is a
+     * duplicate consolidated card). It leaves the main review queue; versions,
+     * evidence and history are untouched. Cleared to restore it to the queue.
+     */
+    supersededByCardId: uuid("superseded_by_card_id").references((): AnyPgColumn => knowledgeCards.id, {
+      onDelete: "set null",
+    }),
+    /** Consolidation proposal that justified the retirement (no FK: lives in import schema). */
+    supersededByProposalId: uuid("superseded_by_proposal_id"),
+    supersededReason: text("superseded_reason").$type<SupersededReason>(),
+    supersededAt: tsz("superseded_at"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     index("knowledge_cards_scope_idx").on(t.organizationId, t.productId, t.marketId),
     index("knowledge_cards_published_idx").on(t.publishedVersionId),
+    index("knowledge_cards_superseded_by_idx").on(t.supersededByCardId),
   ],
 );
 

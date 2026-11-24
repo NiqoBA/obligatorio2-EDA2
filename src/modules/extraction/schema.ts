@@ -11,7 +11,7 @@ export const extractedEvidenceSchema = z.object({
 
 export const extractedCardSchema = z.object({
   title: z.string(),
-  category_slug: z.string().describe("Uno de los slugs de categoría proporcionados"),
+  topic: z.string().describe("Tema breve que agrupa la ficha: uno de los sugeridos o uno nuevo"),
   main_concept: z.string(),
   intro_explanation: z.string(),
   advanced_explanation: z.string(),
@@ -28,7 +28,7 @@ export const extractedCardSchema = z.object({
 
 export const extractedReferenceSchema = z.object({
   fragment_id: z.string(),
-  citation_text: z.string().describe("Texto de la referencia copiado literalmente del fragmento"),
+  citation_text: z.string().describe("Texto de la fuente copiado literalmente del fragmento"),
   authors: z.string().nullable(),
   title: z.string().nullable(),
   journal: z.string().nullable(),

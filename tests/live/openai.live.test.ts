@@ -40,10 +40,7 @@ describe.skipIf(!live)("OpenAI en vivo", () => {
       marketName: "México",
       documentTitle: "Documento sintético",
       documentType: "other",
-      categories: [
-        { id: "c1", slug: "fundamentos", name: "Fundamentos científicos" },
-        { id: "c2", slug: "proceso-operativo", name: "Proceso operativo" },
-      ],
+      topics: ["Fundamentos", "Proceso operativo"],
       chunks: [{ id: "chunk-0", chunkIndex: 0, content: SYNTHETIC, pageStart: 1, pageEnd: 1, sectionTitle: null }],
     }).catch((e) => {
       // Usage logging targets a non-existent org id; extraction errors are what matter.

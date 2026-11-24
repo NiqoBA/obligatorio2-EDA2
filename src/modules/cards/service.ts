@@ -1,8 +1,10 @@
-import { and, asc, count, desc, eq, gt, ilike, inArray, isNull, or, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, ilike, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { AUDIENCE_FILTERS } from "@/lib/audience";
 import { z } from "zod";
 import { getDb, type Tx } from "@/db/client";
 import {
   approvalRecords,
+  cardConsolidationProposals,
   cardEmbeddings,
   cardEvidence,
   cardStatus,
@@ -19,9 +21,11 @@ import {
   usageClassification,
   users,
 } from "@/db/schema";
+import { audienceFilter, requireAudienceAccess, requireAudienceWrite, visibleIn } from "@/modules/catalog/audience";
 import { DomainError } from "@/lib/errors";
 import { getEmbeddingProvider } from "@/modules/ai/registry";
 import { recordAudit } from "@/modules/audit/service";
+import { listIncorporatedCards, restoreCardsSupersededBy } from "@/modules/import/consolidation-queue";
 import {
   type Actor,
   can,
@@ -54,10 +58,23 @@ export const USAGE_CLASSIFICATIONS = usageClassification.enumValues;
 export const DIFFICULTIES = difficultyLevel.enumValues;
 export const CONTENT_TYPES = contentType.enumValues;
 export const VALIDITY_FILTERS = ["in_force", "expiring_soon", "expired", "invalidated"] as const;
+/**
+ * - pending: everything that still needs a human decision (consolidated + independent)
+ * - pending_consolidated / pending_independent: split of `pending`
+ * - incorporated: originals (or duplicate consolidations) folded into a consolidated card
+ */
+export const REVIEW_QUEUES = ["pending", "pending_consolidated", "pending_independent", "incorporated"] as const;
+export type ReviewQueue = (typeof REVIEW_QUEUES)[number];
 
 type Meta = { ipAddress?: string | null };
 
+const SUPERSEDED_MESSAGE =
+  "La ficha está incorporada en una ficha consolidada. Devolvela a la cola de revisión antes de actuar sobre ella.";
+
 // ─── Queries ──────────────────────────────────────────────────────────────
+
+/** Card is the result of an accepted consolidation proposal. */
+const isConsolidatedCard = sql`exists (select 1 from ${cardConsolidationProposals} cp where cp.resulting_card_id = ${knowledgeCards.id} and cp.status in ('accepted','merged'))`;
 
 export const listFiltersSchema = z.object({
   productId: z.uuid(),
@@ -66,6 +83,10 @@ export const listFiltersSchema = z.object({
   categoryId: z.uuid().optional(),
   q: z.string().trim().max(200).optional(),
   validity: z.enum(VALIDITY_FILTERS).optional(),
+  /** Review-queue views (managers only). */
+  queue: z.enum(REVIEW_QUEUES).optional(),
+  /** Manager filter: «todos» (any of their markets), «base», «pais». Omitted: visible in the market. */
+  audience: z.enum(AUDIENCE_FILTERS).optional(),
 });
 
 /**
@@ -82,7 +103,7 @@ export async function listCards(actor: Actor, rawFilters: z.input<typeof listFil
   const conditions: SQL[] = [
     eq(knowledgeCards.organizationId, actor.organizationId),
     eq(knowledgeCards.productId, filters.productId),
-    eq(knowledgeCards.marketId, filters.marketId),
+    audienceFilter(knowledgeCards, actor, filters.marketId, filters.audience),
   ];
   if (!fullAccess) {
     // Representatives: only approved, in-force (not expired, not invalidated) published versions.
@@ -92,8 +113,33 @@ export async function listCards(actor: Actor, rawFilters: z.input<typeof listFil
       isNull(knowledgeCardVersions.invalidatedAt),
       gt(knowledgeCardVersions.expiresAt, new Date()),
     );
-  } else if (filters.status) {
-    conditions.push(eq(knowledgeCardVersions.status, filters.status));
+  } else {
+    if (filters.status) conditions.push(eq(knowledgeCardVersions.status, filters.status));
+    const pendingStatus = inArray(knowledgeCardVersions.status, ["draft", "pending_review"]);
+    switch (filters.queue) {
+      case "pending":
+        conditions.push(pendingStatus, isNull(knowledgeCards.archivedAt), isNull(knowledgeCards.supersededByCardId));
+        break;
+      case "pending_consolidated":
+        conditions.push(
+          pendingStatus,
+          isNull(knowledgeCards.archivedAt),
+          isNull(knowledgeCards.supersededByCardId),
+          isConsolidatedCard,
+        );
+        break;
+      case "pending_independent":
+        conditions.push(
+          pendingStatus,
+          isNull(knowledgeCards.archivedAt),
+          isNull(knowledgeCards.supersededByCardId),
+          sql`not ${isConsolidatedCard}`,
+        );
+        break;
+      case "incorporated":
+        conditions.push(isNotNull(knowledgeCards.supersededByCardId));
+        break;
+    }
   }
   if (filters.categoryId) conditions.push(eq(knowledgeCardVersions.categoryId, filters.categoryId));
   if (filters.q) {
@@ -104,8 +150,13 @@ export async function listCards(actor: Actor, rawFilters: z.input<typeof listFil
   const rows = await getDb()
     .select({
       cardId: knowledgeCards.id,
+      scope: knowledgeCards.scope,
+      audienceMarketIds: knowledgeCards.audienceMarketIds,
       publishedVersionId: knowledgeCards.publishedVersionId,
       archivedAt: knowledgeCards.archivedAt,
+      supersededByCardId: knowledgeCards.supersededByCardId,
+      supersededReason: knowledgeCards.supersededReason,
+      isConsolidated: sql<boolean>`${isConsolidatedCard}`,
       versionId: knowledgeCardVersions.id,
       versionNumber: knowledgeCardVersions.versionNumber,
       title: knowledgeCardVersions.title,
@@ -124,30 +175,79 @@ export async function listCards(actor: Actor, rawFilters: z.input<typeof listFil
     .innerJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, versionJoin))
     .leftJoin(knowledgeCategories, eq(knowledgeCategories.id, knowledgeCardVersions.categoryId))
     .where(and(...conditions))
-    .orderBy(desc(knowledgeCardVersions.updatedAt))
-    .limit(500);
+    .orderBy(desc(knowledgeCardVersions.updatedAt), asc(knowledgeCards.id))
+    .limit(1000);
   const now = new Date();
   const withValidity = rows.map((r) => ({ ...r, validity: validityLabel(r, now) }));
   return filters.validity ? withValidity.filter((r) => r.validity === filters.validity) : withValidity;
 }
 
-export async function listCategories(actor: Actor) {
+/**
+ * Representative home: published, in-force cards (approved, not invalidated, not expired, not
+ * archived, current version = published version) — the same rule the home applied in memory
+ * over listCards — but only the first `limit` rows plus the total, in one light query.
+ */
+export async function listHomeCards(actor: Actor, scope: { productId: string; marketId: string }, limit = 6) {
+  requireMarketAccess(actor, scope.marketId);
+  const fullAccess = can(actor, "cards:read_all");
+  if (!fullAccess) requirePermission(actor, "cards:read_published");
+  const versionJoin = fullAccess ? knowledgeCards.currentVersionId : knowledgeCards.publishedVersionId;
+  const rows = await getDb()
+    .select({
+      cardId: knowledgeCards.id,
+      title: knowledgeCardVersions.title,
+      usageClassification: knowledgeCardVersions.usageClassification,
+      expiresAt: knowledgeCardVersions.expiresAt,
+      total: sql<number>`count(*) over ()`.mapWith(Number),
+    })
+    .from(knowledgeCards)
+    .innerJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, versionJoin))
+    .where(
+      and(
+        eq(knowledgeCards.organizationId, actor.organizationId),
+        eq(knowledgeCards.productId, scope.productId),
+        visibleIn(knowledgeCards, scope.marketId),
+        isNull(knowledgeCards.archivedAt),
+        eq(knowledgeCardVersions.id, sql`${knowledgeCards.publishedVersionId}`),
+        eq(knowledgeCardVersions.status, "approved"),
+        isNull(knowledgeCardVersions.invalidatedAt),
+        gt(knowledgeCardVersions.expiresAt, new Date()),
+      ),
+    )
+    .orderBy(desc(knowledgeCardVersions.updatedAt), asc(knowledgeCards.id))
+    .limit(limit);
+  return { total: rows[0]?.total ?? 0, items: rows.map(({ total: _total, ...r }) => r) };
+}
+
+/**
+ * Topics of the organization. With `productId`: the organization-wide ones plus the topics found in
+ * that product (free topics proposed by the AI), never another product's.
+ */
+export async function listCategories(actor: Actor, productId?: string) {
   return getDb()
     .select()
     .from(knowledgeCategories)
-    .where(eq(knowledgeCategories.organizationId, actor.organizationId))
-    .orderBy(asc(knowledgeCategories.name));
+    .where(
+      and(
+        eq(knowledgeCategories.organizationId, actor.organizationId),
+        productId ? or(isNull(knowledgeCategories.productId), eq(knowledgeCategories.productId, productId)) : undefined,
+      ),
+    )
+    .orderBy(asc(knowledgeCategories.name), asc(knowledgeCategories.id));
 }
 
-async function loadCardForActor(actor: Actor, cardId: string) {
+/** `mode`: "read" (visible in one of the actor's markets) or "write" (actor holds its whole audience). */
+async function loadCardForActor(actor: Actor, cardId: string, mode: "read" | "write") {
   const [card] = await getDb().select().from(knowledgeCards).where(eq(knowledgeCards.id, cardId)).limit(1);
   if (!card) throw new DomainError("NOT_FOUND", "Ficha no encontrada");
   requireOrganization(actor, card.organizationId);
-  requireMarketAccess(actor, card.marketId);
+  if (mode === "write") await requireAudienceWrite(actor, card);
+  else await requireAudienceAccess(actor, card);
   return card;
 }
 
-async function evidenceFor(versionIds: string[]) {
+/** Evidence (quotes + source document) of card versions. Exported for read-only study views. */
+export async function evidenceFor(versionIds: string[]) {
   if (versionIds.length === 0) return [];
   return getDb()
     .select({
@@ -172,22 +272,26 @@ async function evidenceFor(versionIds: string[]) {
 }
 
 export async function getCardDetail(actor: Actor, cardId: string) {
-  const card = await loadCardForActor(actor, cardId);
-  const fullAccess = can(actor, "cards:read_all");
-  if (!fullAccess) {
-    requirePermission(actor, "cards:read_published");
-    if (!card.publishedVersionId || card.archivedAt) throw new DomainError("NOT_FOUND", "Ficha no encontrada");
-  }
   const db = getDb();
-
   const author = users;
-  const allVersions = await db
+  // The versions read starts together with the access check (one round-trip instead of two);
+  // nothing from it is used or returned unless the check passes.
+  const versionsQuery = db
     .select({ version: knowledgeCardVersions, category: knowledgeCategories.name, authorName: author.name })
     .from(knowledgeCardVersions)
     .leftJoin(knowledgeCategories, eq(knowledgeCategories.id, knowledgeCardVersions.categoryId))
     .leftJoin(author, eq(author.id, knowledgeCardVersions.authorId))
     .where(eq(knowledgeCardVersions.cardId, cardId))
-    .orderBy(desc(knowledgeCardVersions.versionNumber));
+    .orderBy(desc(knowledgeCardVersions.versionNumber), asc(knowledgeCardVersions.id))
+    .then((rows) => rows);
+  versionsQuery.catch(() => undefined); // surfaced below if the access check passes
+  const card = await loadCardForActor(actor, cardId, "read");
+  const fullAccess = can(actor, "cards:read_all");
+  if (!fullAccess) {
+    requirePermission(actor, "cards:read_published");
+    if (!card.publishedVersionId || card.archivedAt) throw new DomainError("NOT_FOUND", "Ficha no encontrada");
+  }
+  const allVersions = await versionsQuery;
   const visible = fullAccess ? allVersions : allVersions.filter((v) => v.version.id === card.publishedVersionId);
   if (!fullAccess && (visible.length === 0 || !isInForce(visible[0]!.version))) {
     throw new DomainError("NOT_FOUND", "Ficha no encontrada");
@@ -205,41 +309,46 @@ export async function getCardDetail(actor: Actor, cardId: string) {
         .filter((x): x is string => !!x),
     ),
   ];
-  const people = reviewerIds.length
-    ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, reviewerIds))
-    : [];
-  const nameOf = (id: string | null) => (id ? (people.find((p) => p.id === id)?.name ?? null) : null);
-
-  const evidence = await evidenceFor(visible.map((v) => v.version.id));
-  const history = fullAccess
-    ? await db
-        .select({ record: approvalRecords, actorName: users.name })
-        .from(approvalRecords)
-        .innerJoin(users, eq(users.id, approvalRecords.actorId))
-        .where(inArray(approvalRecords.cardVersionId, allVersions.map((v) => v.version.id)))
-        .orderBy(desc(approvalRecords.createdAt))
-    : [];
-
-  let index: { indexed: boolean; model: string | null; lastJob: typeof processingJobs.$inferSelect | null } | null = null;
-  if (card.publishedVersionId) {
-    const model = getEmbeddingProvider()?.model ?? null;
-    const [{ n } = { n: 0 }] = model
-      ? await db
+  const model = card.publishedVersionId ? (getEmbeddingProvider()?.model ?? null) : null;
+  // Independent reads: run them in parallel.
+  const [people, evidence, history, embeddedCount, lastJobRows, consolidation] = await Promise.all([
+    reviewerIds.length
+      ? db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, reviewerIds))
+      : Promise.resolve([] as { id: string; name: string }[]),
+    evidenceFor(visible.map((v) => v.version.id)),
+    fullAccess
+      ? db
+          .select({ record: approvalRecords, actorName: users.name })
+          .from(approvalRecords)
+          .innerJoin(users, eq(users.id, approvalRecords.actorId))
+          .where(inArray(approvalRecords.cardVersionId, allVersions.map((v) => v.version.id)))
+          .orderBy(desc(approvalRecords.createdAt), asc(approvalRecords.id))
+      : Promise.resolve([]),
+    card.publishedVersionId && model
+      ? db
           .select({ n: count() })
           .from(cardEmbeddings)
           .where(and(eq(cardEmbeddings.cardVersionId, card.publishedVersionId), eq(cardEmbeddings.model, model)))
-      : [{ n: 0 }];
-    const [lastJob] = await db
-      .select()
-      .from(processingJobs)
-      .where(eq(processingJobs.cardVersionId, card.publishedVersionId))
-      .orderBy(desc(processingJobs.createdAt))
-      .limit(1);
-    index = { indexed: n > 0, model, lastJob: lastJob ?? null };
-  }
+          .then(([r]) => r?.n ?? 0)
+      : Promise.resolve(0),
+    card.publishedVersionId
+      ? db
+          .select()
+          .from(processingJobs)
+          .where(eq(processingJobs.cardVersionId, card.publishedVersionId))
+          .orderBy(desc(processingJobs.createdAt), asc(processingJobs.id))
+          .limit(1)
+      : Promise.resolve([]),
+    fullAccess ? consolidationContext(card) : Promise.resolve(null),
+  ]);
+  const nameOf = (id: string | null) => (id ? (people.find((p) => p.id === id)?.name ?? null) : null);
+
+  const index: { indexed: boolean; model: string | null; lastJob: typeof processingJobs.$inferSelect | null } | null =
+    card.publishedVersionId ? { indexed: embeddedCount > 0, model, lastJob: lastJobRows[0] ?? null } : null;
 
   return {
     card,
+    consolidation,
     versions: visible.map((v) => ({
       ...v.version,
       category: v.category,
@@ -254,6 +363,40 @@ export async function getCardDetail(actor: Actor, cardId: string) {
     history,
     index,
     fullAccess,
+  };
+}
+
+/** Traceability between original cards and consolidated cards (managers only). */
+async function consolidationContext(card: typeof knowledgeCards.$inferSelect) {
+  const db = getDb();
+  let supersededBy: { cardId: string; title: string } | null = null;
+  if (card.supersededByCardId) {
+    const [row] = await db
+      .select({ cardId: knowledgeCards.id, title: knowledgeCardVersions.title })
+      .from(knowledgeCards)
+      .leftJoin(knowledgeCardVersions, eq(knowledgeCardVersions.id, knowledgeCards.currentVersionId))
+      .where(eq(knowledgeCards.id, card.supersededByCardId))
+      .limit(1);
+    supersededBy = row ? { cardId: row.cardId, title: row.title ?? "Ficha consolidada" } : null;
+  }
+  const incorporated = await listIncorporatedCards(db, card.id);
+  const [sourceProposal] = await db
+    .select({
+      id: cardConsolidationProposals.id,
+      batchId: cardConsolidationProposals.batchId,
+      status: cardConsolidationProposals.status,
+      sourceCardIds: cardConsolidationProposals.sourceCardIds,
+    })
+    .from(cardConsolidationProposals)
+    .where(and(eq(cardConsolidationProposals.resultingCardId, card.id), eq(cardConsolidationProposals.status, "accepted")))
+    .limit(1);
+  return {
+    supersededBy,
+    supersededReason: card.supersededReason,
+    supersededAt: card.supersededAt,
+    supersededByProposalId: card.supersededByProposalId,
+    incorporated,
+    sourceProposal: sourceProposal ?? null,
   };
 }
 
@@ -296,14 +439,21 @@ async function lockCard(tx: Tx, cardId: string) {
 export async function editCard(actor: Actor, cardId: string, raw: CardEditInput, meta: Meta = {}) {
   requirePermission(actor, "cards:edit");
   const input = cardEditSchema.parse(raw);
-  const existing = await loadCardForActor(actor, cardId);
+  const existing = await loadCardForActor(actor, cardId, "write");
   if (existing.archivedAt) throw new DomainError("INVALID_STATE", "La ficha está archivada");
+  if (existing.supersededByCardId) throw new DomainError("INVALID_STATE", SUPERSEDED_MESSAGE);
   if (input.categoryId) {
     const [cat] = await getDb()
       .select({ id: knowledgeCategories.id })
       .from(knowledgeCategories)
-      .where(and(eq(knowledgeCategories.id, input.categoryId), eq(knowledgeCategories.organizationId, actor.organizationId)));
-    if (!cat) throw new DomainError("VALIDATION", "Categoría inválida");
+      .where(
+        and(
+          eq(knowledgeCategories.id, input.categoryId),
+          eq(knowledgeCategories.organizationId, actor.organizationId),
+          or(isNull(knowledgeCategories.productId), eq(knowledgeCategories.productId, existing.productId)),
+        ),
+      );
+    if (!cat) throw new DomainError("VALIDATION", "Tema inválido");
   }
 
   return getDb().transaction(async (tx) => {
@@ -317,7 +467,7 @@ export async function editCard(actor: Actor, cardId: string, raw: CardEditInput,
       .select({ last: knowledgeCardVersions.versionNumber })
       .from(knowledgeCardVersions)
       .where(eq(knowledgeCardVersions.cardId, cardId))
-      .orderBy(desc(knowledgeCardVersions.versionNumber))
+      .orderBy(desc(knowledgeCardVersions.versionNumber), asc(knowledgeCardVersions.id))
       .limit(1);
 
     const newStatus = input.submitForReview ? "pending_review" : "draft";
@@ -385,11 +535,12 @@ async function loadVersionInScope(actor: Actor, tx: Tx, versionId: string) {
   if (!version) throw new DomainError("NOT_FOUND", "Versión no encontrada");
   const card = await lockCard(tx, version.cardId);
   requireOrganization(actor, card.organizationId);
-  requireMarketAccess(actor, card.marketId);
+  await requireAudienceWrite(actor, card);
   if (card.currentVersionId !== version.id) {
     throw new DomainError("INVALID_STATE", "Solo se puede actuar sobre la versión vigente de trabajo de la ficha");
   }
   if (card.archivedAt) throw new DomainError("INVALID_STATE", "La ficha está archivada");
+  if (card.supersededByCardId) throw new DomainError("INVALID_STATE", SUPERSEDED_MESSAGE);
   return { version, card };
 }
 
@@ -500,12 +651,18 @@ export async function updateValidityPolicy(actor: Actor, raw: z.input<typeof pol
  * Scientific approval: publishes the version with a usage classification
  * (scientific/internal) and a validity window derived from its content type.
  */
-export async function approveVersion(actor: Actor, versionId: string, raw: z.input<typeof approveSchema>, meta: Meta = {}) {
+export async function approveVersion(
+  actor: Actor,
+  versionId: string,
+  raw: z.input<typeof approveSchema>,
+  meta: Meta = {},
+  opts: { allowSelfApproval?: boolean } = {},
+) {
   const decision = approveSchema.parse(raw);
 
   return getDb().transaction(async (tx) => {
     const { version, card } = await loadVersionInScope(actor, tx, versionId);
-    assertCanApprove(actor, version, decision);
+    assertCanApprove(actor, version, decision, opts);
     const now = new Date();
     const policy = await getValidityPolicy(card.organizationId, decision.contentType);
     const expiresAt = computeExpiry(policy, now, decision.expiresAt);
@@ -573,7 +730,7 @@ async function loadPublishedInScope(actor: Actor, tx: Tx, versionId: string) {
   if (!version) throw new DomainError("NOT_FOUND", "Versión no encontrada");
   const card = await lockCard(tx, version.cardId);
   requireOrganization(actor, card.organizationId);
-  requireMarketAccess(actor, card.marketId);
+  await requireAudienceWrite(actor, card);
   if (card.archivedAt) throw new DomainError("INVALID_STATE", "La ficha está archivada");
   const state = {
     status: version.status,
@@ -727,6 +884,14 @@ export async function rejectVersion(actor: Actor, versionId: string, notes: stri
       metadata: { versionId },
       ipAddress: meta.ipAddress ?? null,
     });
+    // A rejected consolidated card no longer covers its originals: they return to the queue.
+    await restoreCardsSupersededBy(
+      tx,
+      card.id,
+      { organizationId: actor.organizationId, actorId: actor.userId, source: "consolidated_rejected" },
+      "Ficha consolidada rechazada",
+      meta,
+    );
   });
 }
 
@@ -734,7 +899,7 @@ export async function rejectVersion(actor: Actor, versionId: string, notes: stri
 export async function archiveCard(actor: Actor, cardId: string, notes: string, meta: Meta = {}) {
   requirePermission(actor, "cards:archive");
   if (notes.trim().length < 10) throw new DomainError("VALIDATION", "Indica el motivo del archivo (mínimo 10 caracteres)");
-  await loadCardForActor(actor, cardId);
+  await loadCardForActor(actor, cardId, "write");
   return getDb().transaction(async (tx) => {
     const card = await lockCard(tx, cardId);
     if (card.archivedAt) throw new DomainError("INVALID_STATE", "La ficha ya está archivada");
@@ -767,6 +932,13 @@ export async function archiveCard(actor: Actor, cardId: string, notes: string, m
       marketId: card.marketId,
       ipAddress: meta.ipAddress ?? null,
     });
+    await restoreCardsSupersededBy(
+      tx,
+      cardId,
+      { organizationId: actor.organizationId, actorId: actor.userId, source: "consolidated_archived" },
+      "Ficha consolidada archivada",
+      meta,
+    );
   });
 }
 
@@ -783,7 +955,7 @@ export async function requeueMissingIndexes(actor: Actor, marketId: string) {
     .where(
       and(
         eq(knowledgeCards.organizationId, actor.organizationId),
-        eq(knowledgeCards.marketId, marketId),
+        visibleIn(knowledgeCards, marketId),
         isNull(knowledgeCards.archivedAt),
       ),
     );

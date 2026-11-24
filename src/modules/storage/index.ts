@@ -98,18 +98,29 @@ export class SupabaseDocumentStorage implements DocumentStorage {
   }
 }
 
-/** Creates the private bucket if missing. Idempotent; used by the seed script. */
+/** Creates/updates the private bucket. Idempotent; used by the seed script. */
 export async function ensureSupabaseBucket(): Promise<void> {
   const env = getEnv();
   const client = getSupabaseAdmin();
+  // Cover single docs, batch files and ZIP containers (not just MAX_UPLOAD_MB).
+  const limitMb = Math.max(env.MAX_UPLOAD_MB, env.IMPORT_BATCH_MAX_FILE_MB, env.IMPORT_BATCH_MAX_ZIP_MB);
+  const fileSizeLimit = `${limitMb}MB`;
   const { data } = await client.storage.getBucket(env.SUPABASE_STORAGE_BUCKET);
   if (data) {
     if (data.public) throw new Error(`El bucket "${env.SUPABASE_STORAGE_BUCKET}" es público; debe ser privado.`);
+    // Keep bucket ceiling aligned with import ZIP / large-file limits.
+    const { error: updateError } = await client.storage.updateBucket(env.SUPABASE_STORAGE_BUCKET, {
+      public: false,
+      fileSizeLimit,
+    });
+    if (updateError) {
+      console.warn(`[storage] No se pudo actualizar fileSizeLimit del bucket: ${updateError.message}`);
+    }
     return;
   }
   const { error } = await client.storage.createBucket(env.SUPABASE_STORAGE_BUCKET, {
     public: false,
-    fileSizeLimit: `${env.MAX_UPLOAD_MB}MB`,
+    fileSizeLimit,
   });
   if (error) throw new Error(`No se pudo crear el bucket: ${error.message}`);
 }

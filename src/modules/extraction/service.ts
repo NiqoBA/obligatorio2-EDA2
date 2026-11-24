@@ -4,6 +4,8 @@ import { normalizeForMatch } from "@/modules/documents/text";
 import { literalIn, quoteAppearsIn } from "./evidence";
 import { buildExtractionUserMessage, EXTRACTION_SYSTEM_PROMPT, type PromptChunk } from "./prompt";
 import { extractionOutputSchema, type ExtractedCard, type ExtractedReference } from "./schema";
+import { promptFor } from "@/modules/branding/company";
+import { cleanTopicName } from "@/lib/topics";
 
 export interface SourceChunk {
   id: string;
@@ -21,7 +23,8 @@ export interface ExtractionInput {
   marketName: string;
   documentTitle: string;
   documentType: string;
-  categories: { id: string; slug: string; name: string }[];
+  /** Names of the product's existing topics, offered to the AI as suggestions. */
+  topics: string[];
   chunks: SourceChunk[];
   /** Called between windows (e.g. to extend a job lease). */
   onProgress?: (done: number, total: number) => Promise<void>;
@@ -35,7 +38,8 @@ export interface VerifiedEvidence {
 
 export interface ProposedCard {
   title: string;
-  categoryId: string | null;
+  /** Topic proposed by the AI (resolved to an existing or new topic on save). */
+  topic: string | null;
   mainConcept: string;
   introExplanation: string;
   advancedExplanation: string;
@@ -139,7 +143,6 @@ export async function extractProposals(input: ExtractionInput): Promise<Extracti
     aiLatencyMs: 0,
     model: null,
   };
-  const categoryBySlug = new Map(input.categories.map((c) => [c.slug, c.id]));
   const windows = buildWindows(input.chunks);
   stats.windows = windows.length;
 
@@ -159,14 +162,14 @@ export async function extractProposals(input: ExtractionInput): Promise<Extracti
     const t0 = Date.now();
     const { data, usage, model } = await generateStructured(
       {
-        system: EXTRACTION_SYSTEM_PROMPT,
+        system: await promptFor(EXTRACTION_SYSTEM_PROMPT, input.organizationId),
         user: buildExtractionUserMessage(
           {
             productName: input.productName,
             marketName: input.marketName,
             documentTitle: input.documentTitle,
             documentType: input.documentType,
-            categories: input.categories,
+            topics: input.topics,
             windowIndex: wi,
             windowCount: windows.length,
           },
@@ -188,7 +191,7 @@ export async function extractProposals(input: ExtractionInput): Promise<Extracti
 
     for (const raw of data.cards) {
       stats.cardsProposed++;
-      const card = validateCard(raw, byFragment, categoryBySlug, stats);
+      const card = validateCard(raw, byFragment, stats);
       if (!card) continue;
       const key = normalizeForMatch(card.title);
       if (seenTitles.has(key)) {
@@ -220,7 +223,6 @@ export async function extractProposals(input: ExtractionInput): Promise<Extracti
 export function validateCard(
   raw: ExtractedCard,
   byFragment: Map<string, SourceChunk>,
-  categoryBySlug: Map<string, string>,
   stats: Pick<ExtractionStats, "evidenceProposed" | "evidenceRejected" | "cardsDiscardedNoEvidence" | "cardsDiscardedIncomplete">,
 ): ProposedCard | null {
   const evidence: VerifiedEvidence[] = [];
@@ -254,7 +256,7 @@ export function validateCard(
 
   return {
     title,
-    categoryId: categoryBySlug.get(raw.category_slug.trim()) ?? null,
+    topic: cleanTopicName(raw.topic),
     mainConcept,
     introExplanation: intro,
     advancedExplanation: advanced,

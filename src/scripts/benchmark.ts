@@ -109,7 +109,7 @@ async function main() {
         marketName: "México",
         documentTitle: doc.title,
         documentType: doc.documentType,
-        categories: CATEGORIES,
+        topics: CATEGORIES.map((c) => c.name),
         chunks,
       });
       const wallMs = Date.now() - t0;

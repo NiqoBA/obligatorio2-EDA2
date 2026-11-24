@@ -4,3 +4,7 @@ export * from "./catalog";
 export * from "./documents";
 export * from "./knowledge";
 export * from "./operations";
+export * from "./pedagogy";
+export * from "./roleplay";
+export * from "./import";
+export * from "./assistant";

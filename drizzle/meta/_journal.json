@@ -36,6 +36,139 @@
       "when": 1793808266107,
       "tag": "0004_enable_rls_new_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1793818443475,
+      "tag": "0005_volatile_infant_terrible",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1793818500000,
+      "tag": "0006_enable_rls_pedagogy",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1793829838405,
+      "tag": "0007_cool_lady_mastermind",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1793830000000,
+      "tag": "0008_enable_rls_roleplay",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1793897709298,
+      "tag": "0009_real_darkstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1793897800000,
+      "tag": "0010_enable_rls_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793901000000,
+      "tag": "0011_batch_ai_authorization",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1793910000000,
+      "tag": "0012_consolidation_incremental",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1793990000000,
+      "tag": "0013_consolidation_queue",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1794500000000,
+      "tag": "0014_card_study_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795200000000,
+      "tag": "0015_manager_assistant",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795300000000,
+      "tag": "0016_import_batch_creation_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795400000000,
+      "tag": "0017_study_presentation_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795500000000,
+      "tag": "0018_roleplay_voice",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795600000000,
+      "tag": "0019_coach_conversations",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0020_account_branding",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795800000000,
+      "tag": "0021_organization_logo",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795900000000,
+      "tag": "0022_content_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0023_product_topics",
+      "breakpoints": true
     }
   ]
 }

@@ -47,3 +47,9 @@ next-env.d.ts
 
 # Lovable UX/UI mockup (design reference only; not part of the app)
 /southgenetics-training-ai/
+
+# Read-only multi-market regression photos (pnpm scope:snapshot)
+.scope-snapshots/
+
+# Local upload staging written by tests (large, never versioned)
+/storage-test-upload/

@@ -33,7 +33,7 @@ function cannedExtraction(user: string) {
     cards: [
       {
         title: "Qué es la prueba",
-        category_slug: "fundamentos",
+        topic: "Fundamentos",
         main_concept: "Definición general según el documento.",
         intro_explanation: "Introducción basada en el documento.",
         advanced_explanation: "Detalle técnico basado en el documento.",
@@ -47,7 +47,7 @@ function cannedExtraction(user: string) {
       },
       {
         title: "Dato inventado",
-        category_slug: "fundamentos",
+        topic: "Fundamentos",
         main_concept: "Afirmación sin soporte.",
         intro_explanation: "x".repeat(20),
         advanced_explanation: "y".repeat(20),

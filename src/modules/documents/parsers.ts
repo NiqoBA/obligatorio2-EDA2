@@ -1,3 +1,4 @@
+import JSZip from "jszip";
 import { DomainError } from "@/lib/errors";
 import { cleanExtractedText } from "./text";
 
@@ -14,15 +15,23 @@ export interface ParsedDocument {
   segments: TextSegment[];
   pageCount?: number;
   warnings: string[];
+  /** When true, pipeline should mark needs_attention (no usable text extractor). */
+  needsAttention?: boolean;
 }
 
-export type SupportedFormat = "pdf" | "docx" | "txt";
+export type SupportedFormat = "pdf" | "docx" | "txt" | "pptx" | "png" | "jpg";
 
 export const FORMAT_MIME: Record<SupportedFormat, string> = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   txt: "text/plain",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  png: "image/png",
+  jpg: "image/jpeg",
 };
+
+/** Formats that can yield text without OCR. */
+export const TEXT_EXTRACTABLE: SupportedFormat[] = ["pdf", "docx", "txt", "pptx"];
 
 export interface DocumentParser {
   readonly format: SupportedFormat;
@@ -40,18 +49,33 @@ export function detectFormat(data: Buffer, filename: string): SupportedFormat {
   let detected: SupportedFormat | null = null;
   if (data.subarray(0, 5).toString("latin1") === "%PDF-") {
     detected = "pdf";
+  } else if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
+    detected = "png";
+  } else if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    detected = "jpg";
   } else if (data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04) {
-    // ZIP container: DOCX stores entry names uncompressed in the archive.
+    // ZIP container: DOCX / PPTX
     if (data.includes(Buffer.from("word/document.xml"))) detected = "docx";
+    else if (data.includes(Buffer.from("ppt/slides/"))) detected = "pptx";
   } else if (isProbablyUtf8Text(data)) {
     detected = "txt";
   }
 
   if (!detected) {
-    throw new DomainError("UNSUPPORTED_FORMAT", "Formato no admitido. Solo se aceptan PDF, DOCX y TXT.");
+    throw new DomainError(
+      "UNSUPPORTED_FORMAT",
+      "Formato no admitido. Se aceptan PDF, DOCX, TXT, PPTX, PNG y JPG.",
+    );
   }
-  const expectedExt = { pdf: ["pdf"], docx: ["docx"], txt: ["txt", "text", "md"] }[detected];
-  if (!expectedExt.includes(ext)) {
+  const expectedExt: Record<SupportedFormat, string[]> = {
+    pdf: ["pdf"],
+    docx: ["docx"],
+    txt: ["txt", "text", "md"],
+    pptx: ["pptx"],
+    png: ["png"],
+    jpg: ["jpg", "jpeg"],
+  };
+  if (!expectedExt[detected].includes(ext)) {
     throw new DomainError(
       "UNSUPPORTED_FORMAT",
       `La extensión .${ext || "(ninguna)"} no coincide con el contenido del archivo (${detected.toUpperCase()}).`,
@@ -88,7 +112,7 @@ class PdfParser implements DocumentParser {
     const warnings: string[] = [];
     const emptyPages = totalPages - segments.length;
     if (emptyPages > 0) {
-      warnings.push(`${emptyPages} página(s) sin texto extraíble (posiblemente imágenes; no se aplica OCR).`);
+      warnings.push(`${emptyPages} página(s) sin texto extraíble (posiblemente imágenes; OCR no disponible).`);
     }
     return { format: "pdf", extractor: "pdf/unpdf", segments, pageCount: totalPages, warnings };
   }
@@ -130,10 +154,65 @@ class TxtParser implements DocumentParser {
   }
 }
 
+/** Best-effort slide text from PPTX XML (no layout/chart interpretation). */
+class PptxParser implements DocumentParser {
+  readonly format = "pptx" as const;
+  async parse(data: Buffer): Promise<ParsedDocument> {
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(data);
+    } catch {
+      throw new DomainError("VALIDATION", "No se pudo leer el PPTX");
+    }
+    const slideNames = Object.keys(zip.files)
+      .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
+      .sort((a, b) => {
+        const na = Number(a.match(/slide(\d+)/i)?.[1] ?? 0);
+        const nb = Number(b.match(/slide(\d+)/i)?.[1] ?? 0);
+        return na - nb;
+      });
+    const segments: TextSegment[] = [];
+    const warnings: string[] = [
+      "Extracción PPTX limitada a texto de diapositivas; gráficos y valores visuales no se interpretan como exactos.",
+    ];
+    for (const name of slideNames) {
+      const xml = await zip.files[name]!.async("string");
+      const texts = [...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((m) => m[1] ?? "");
+      const text = cleanExtractedText(texts.join(" "));
+      const page = Number(name.match(/slide(\d+)/i)?.[1] ?? segments.length + 1);
+      if (text) segments.push({ text, page, section: `Diapositiva ${page}` });
+    }
+    return {
+      format: "pptx",
+      extractor: "pptx/jszip-xml",
+      segments,
+      pageCount: slideNames.length,
+      warnings,
+      needsAttention: segments.length === 0,
+    };
+  }
+}
+
+class ImageStubParser implements DocumentParser {
+  constructor(readonly format: "png" | "jpg") {}
+  async parse(_data: Buffer): Promise<ParsedDocument> {
+    return {
+      format: this.format,
+      extractor: "image/none",
+      segments: [],
+      warnings: ["Imagen sin OCR configurado. Requiere atención humana o un proveedor OCR."],
+      needsAttention: true,
+    };
+  }
+}
+
 const PARSERS: Record<SupportedFormat, DocumentParser> = {
   pdf: new PdfParser(),
   docx: new DocxParser(),
   txt: new TxtParser(),
+  pptx: new PptxParser(),
+  png: new ImageStubParser("png"),
+  jpg: new ImageStubParser("jpg"),
 };
 
 export function getParser(format: SupportedFormat): DocumentParser {

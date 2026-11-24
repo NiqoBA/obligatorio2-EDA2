@@ -54,7 +54,12 @@ export interface ApprovalDecision {
  *  - usage must be scientific_educational or internal_operational;
  *  - the author cannot approve their own version.
  */
-export function assertCanApprove(actor: Actor, v: VersionState, decision: ApprovalDecision): void {
+export function assertCanApprove(
+  actor: Actor,
+  v: VersionState,
+  decision: ApprovalDecision,
+  opts: { allowSelfApproval?: boolean } = {},
+): void {
   if (!can(actor, "cards:review")) throw new DomainError("FORBIDDEN", "No tienes permiso para revisar fichas");
   if (v.status !== "pending_review") {
     throw new DomainError("INVALID_STATE", "Solo una versión pendiente de revisión puede aprobarse");
@@ -62,10 +67,11 @@ export function assertCanApprove(actor: Actor, v: VersionState, decision: Approv
   if (!(APPROVABLE_USAGE as readonly string[]).includes(decision.usageClassification)) {
     throw new DomainError(
       "VALIDATION",
-      "La aprobación científica asigna «Educativo científico» o «Interno operativo». El uso comercial se autoriza por separado.",
+      "La aprobación de contenido asigna «Capacitación» o «Interno operativo». El uso en mensajes para clientes se autoriza por separado.",
     );
   }
-  assertNotAuthor(actor, v, "aprobar");
+  // Separation of duties. Only the explicit bulk-approval policy may waive it (audited).
+  if (!opts.allowSelfApproval) assertNotAuthor(actor, v, "aprobar");
 }
 
 export interface PublishedState extends VersionState {
@@ -80,7 +86,7 @@ export function assertCanAuthorizeCommercial(actor: Actor, v: PublishedState): v
     throw new DomainError("FORBIDDEN", "La autorización comercial requiere el permiso «commercial_approve»");
   }
   if (!v.isPublished || v.status !== "approved" || !v.inForce) {
-    throw new DomainError("INVALID_STATE", "Solo una versión aprobada científicamente, publicada y vigente puede autorizarse comercialmente");
+    throw new DomainError("INVALID_STATE", "Solo una versión aprobada, publicada y vigente puede autorizarse para mensajes a clientes");
   }
   if (v.usageClassification === "commercial_authorized") {
     throw new DomainError("INVALID_STATE", "Esta versión ya tiene autorización comercial");

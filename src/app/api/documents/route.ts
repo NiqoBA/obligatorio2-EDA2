@@ -2,7 +2,7 @@ import { after, NextResponse } from "next/server";
 import { clientIp, requireActor } from "@/lib/auth/current";
 import { getEnv } from "@/lib/env";
 import { errorMessage, httpStatusFor, isDomainError } from "@/lib/errors";
-import { uploadDocument, uploadNewVersion } from "@/modules/documents/service";
+import { uploadNewVersion } from "@/modules/documents/service";
 import { kickJobs } from "@/modules/processing/runner";
 import { ZodError } from "zod";
 
@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 /**
- * Multipart upload of a document (or of a new version when `documentId` is set).
+ * Multipart upload of a new version of an existing document (`documentId`).
  * Uses a Route Handler instead of a Server Action to support files above 1 MB.
  */
 export async function POST(request: Request) {
@@ -31,23 +31,16 @@ export async function POST(request: Request) {
     const upload = { filename: file.name, data: Buffer.from(await file.arrayBuffer()) };
     const meta = { ipAddress: await clientIp() };
 
+    // New material is loaded through the Asistente («Cargar material»); this endpoint only takes a
+    // new version of an EXISTING document (its detail page).
     const documentId = form.get("documentId");
-    const result =
-      typeof documentId === "string" && documentId
-        ? await uploadNewVersion(actor, documentId, upload, meta)
-        : await uploadDocument(
-            actor,
-            {
-              productId: String(form.get("productId") ?? ""),
-              marketId: String(form.get("marketId") ?? ""),
-              title: String(form.get("title") ?? ""),
-              documentType: String(form.get("documentType") ?? "") as never,
-              confidentiality: String(form.get("confidentiality") ?? "") as never,
-              description: String(form.get("description") ?? ""),
-            },
-            upload,
-            meta,
-          );
+    if (typeof documentId !== "string" || !documentId) {
+      return NextResponse.json(
+        { error: "El material nuevo se carga desde el Asistente (Cargar material).", assistant: "/gerente/asistente/tarea?tipo=material" },
+        { status: 410 },
+      );
+    }
+    const result = await uploadNewVersion(actor, documentId, upload, meta);
 
     // Start processing after the response is sent; `pnpm worker` covers restarts.
     after(() => kickJobs());

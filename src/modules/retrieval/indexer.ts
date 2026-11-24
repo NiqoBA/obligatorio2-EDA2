@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db/client";
-import { cardEmbeddings, documentVersions, documents, knowledgeCardVersions, knowledgeCards } from "@/db/schema";
+import { cardEmbeddings, knowledgeCardVersions } from "@/db/schema";
 import { getEnv } from "@/lib/env";
 import { DomainError } from "@/lib/errors";
 import { embedTexts, getEmbeddingProvider } from "@/modules/ai/registry";
+import { canEmbedCardVersion } from "@/modules/import/embeddings-authorization";
 
 const MAX_SEGMENT_CHARS = 6000;
 
@@ -50,24 +51,36 @@ export async function indexCardVersion(
   if (!version) return { segments: 0, skipped: "version_not_found" };
   if (version.status !== "approved") return { segments: 0, skipped: "not_approved" };
 
-  // Card text derived from a CONFIDENTIAL document is not sent to the external
-  // embedding provider unless that processing has been authorized.
-  const [origin] = await db
-    .select({ confidentiality: documents.confidentiality })
-    .from(knowledgeCards)
-    .innerJoin(documentVersions, eq(documentVersions.id, knowledgeCards.originDocumentVersionId))
-    .innerJoin(documents, eq(documents.id, documentVersions.documentId))
-    .where(eq(knowledgeCards.id, version.cardId));
-  if (origin?.confidentiality === "confidential" && !getEnv().AI_CONFIDENTIAL_PROCESSING_APPROVED) {
+  // Card text derived from a CONFIDENTIAL document (origin OR evidence — consolidated cards
+  // have no origin document) is not sent to the external embedding provider unless that
+  // processing has been authorized (batch embeddings grant or legacy global flag).
+  const gate = await canEmbedCardVersion(db, cardVersionId);
+  if (!gate.allowed) {
     throw new DomainError(
       "AI_UNAVAILABLE",
-      "No indexada: la ficha proviene de un documento CONFIDENCIAL y el procesamiento externo no está autorizado.",
+      "No indexada: la ficha proviene de documentos CONFIDENCIALES y el envío de embeddings al proveedor externo no está autorizado para su lote.",
     );
   }
 
   const provider = getEmbeddingProvider();
   const segments = segmentText(cardIndexText(version));
-  const { vectors, model, provider: providerName } = await embedTexts(segments, {
+  const model = getEnv().AI_EMBEDDING_MODEL;
+
+  // Reuse: if this exact version text is already embedded with the current model
+  // (e.g. computed for semantic consolidation), do not pay for it again.
+  const existing = await db
+    .select({ segmentIndex: cardEmbeddings.segmentIndex, sha: cardEmbeddings.contentSha256 })
+    .from(cardEmbeddings)
+    .where(and(eq(cardEmbeddings.cardVersionId, cardVersionId), eq(cardEmbeddings.model, model)));
+  const wanted = segments.map((c) => createHash("sha256").update(c).digest("hex"));
+  if (
+    existing.length === wanted.length &&
+    existing.every((e) => wanted[e.segmentIndex] === e.sha)
+  ) {
+    return { segments: segments.length, skipped: "already_indexed" };
+  }
+
+  const { vectors, model: usedModel, provider: providerName } = await embedTexts(segments, {
     purpose: "card_indexing",
     organizationId: ctx.organizationId,
     processingJobId: ctx.processingJobId ?? null,
@@ -76,7 +89,7 @@ export async function indexCardVersion(
   await db.transaction(async (tx) => {
     await tx
       .delete(cardEmbeddings)
-      .where(and(eq(cardEmbeddings.cardVersionId, cardVersionId), eq(cardEmbeddings.model, model)));
+      .where(and(eq(cardEmbeddings.cardVersionId, cardVersionId), eq(cardEmbeddings.model, usedModel)));
     await tx.insert(cardEmbeddings).values(
       segments.map((content, i) => ({
         cardVersionId,
@@ -84,7 +97,7 @@ export async function indexCardVersion(
         content,
         contentSha256: createHash("sha256").update(content).digest("hex"),
         provider: providerName ?? provider?.name ?? "unknown",
-        model,
+        model: usedModel,
         embedding: vectors[i]!,
       })),
     );

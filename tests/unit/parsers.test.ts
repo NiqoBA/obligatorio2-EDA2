@@ -15,8 +15,9 @@ describe("detectFormat (validación por contenido, no por extensión)", () => {
     expect(() => detectFormat(pdf, "doc.txt")).toThrow(/no coincide/);
   });
 
-  it("rechaza binarios no admitidos y archivos vacíos", () => {
-    expect(() => detectFormat(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]), "img.png")).toThrow(/Formato no admitido/);
+  it("acepta PNG/JPG; rechaza ZIP crudo y vacíos", () => {
+    expect(detectFormat(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]), "img.png")).toBe("png");
+    expect(detectFormat(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 1]), "foto.jpg")).toBe("jpg");
     expect(() => detectFormat(Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]), "x.zip")).toThrow(/Formato no admitido/);
     expect(() => detectFormat(Buffer.alloc(0), "vacio.txt")).toThrow(/vacío/);
   });

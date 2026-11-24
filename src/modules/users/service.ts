@@ -57,7 +57,7 @@ export async function listUsers(actor: Actor) {
     .select()
     .from(users)
     .where(eq(users.organizationId, actor.organizationId))
-    .orderBy(asc(users.name));
+    .orderBy(asc(users.name), asc(users.id));
   const { assignments, grants } = await loadAssignments(rows.map((r) => r.id));
   return rows.map((u) => {
     const userMarkets = assignments.filter((a) => a.userId === u.id);
@@ -105,7 +105,7 @@ export async function assignableMarkets(actor: Actor) {
     .select({ id: markets.id, name: markets.name, code: markets.code })
     .from(markets)
     .where(and(eq(markets.organizationId, actor.organizationId), inArray(markets.id, actor.marketIds)))
-    .orderBy(asc(markets.name));
+    .orderBy(asc(markets.name), asc(markets.id));
 }
 
 export const grantablePermissionsFor = (actor: Actor): GrantablePermission[] =>
