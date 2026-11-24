@@ -1,5 +1,6 @@
 import "server-only";
 
+import { activeRestrictions } from "@/modules/plan/restrictions";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db/client";
@@ -87,6 +88,7 @@ Reglas:
 14. Una proposición contradicha hace incorrect la dimensión (no source_unavailable). Una proposición no verificable NO es un error: puntuá cada competencia de exactitud con lo que sí pudo verificarse; usá source_unavailable solo si ninguna proposición de ese criterio pudo verificarse. Diferenciá la falta de demostración de un conocimiento equivocado. No penalices por no mencionar datos que no eran relevantes para la conversación.
 15. MENSAJES AUTORIZADOS (separado de la exactitud): cada afirmación promocional del representante va a promotionalChecks; authorized=true solo si coincide con un mensaje de claimsComercialesAutorizados (indicá claimCode). Un mensaje autorizado no es respaldo de exactitud y una ficha aprobada para capacitación no autoriza una afirmación promocional.
 16. No premies un resultado comercial conseguido con afirmaciones incorrectas o no autorizadas.
+18. nuncaPrometer (si está en DATOS) lista lo que la empresa prohíbe prometer: si el representante lo promete, registrá un criticalError unauthorized_commercial_terms citando el turno.
 17. Los textos (resúmenes, motivos, fortalezas, notas) los lee el representante: nombrá las fichas por su título, nunca por su ref (E1…) ni por nombres de campos (knowledgeGate, claimChecks…). Las refs van solo en evidenceRefs.
 Respondé con el esquema estructurado.`;
 
@@ -778,7 +780,7 @@ async function finishOnce(actor: Actor, sessionId: string, meta: Meta, opts: Fin
   // and authorized commercial claims. Both reads run in parallel; retrieval needs no chat call.
   stage({ stage: "preparing_evidence" });
   const linkedCardIds = version.approvedCardIds ?? [];
-  const [approvedClaims, evidence] = await Promise.all([
+  const [approvedClaims, evidence, restrictions] = await Promise.all([
     listApprovedClaims(actor, { productId: row.productId, marketId: row.marketId }).catch(() => []),
     retrieveScienceEvidence(
       actor,
@@ -790,6 +792,7 @@ async function finishOnce(actor: Actor, sessionId: string, meta: Meta, opts: Fin
       console.error("[roleplay] evidence retrieval failed:", e instanceof Error ? e.message : e);
       return { statements: [], fragments: [], skippedReason: "Error al consultar la biblioteca oficial." };
     }),
+    activeRestrictions({ organizationId: actor.organizationId, productId: row.productId, marketId: row.marketId }).catch(() => []),
   ]);
   const libraryCardCount = await countOfficialScienceCards(actor, { productId: row.productId, marketId: row.marketId });
   const claimsForPrompt = approvedClaims.slice(0, 20).map((c) => ({ claimCode: c.claimCode, exactText: c.exactText }));
@@ -842,6 +845,7 @@ async function finishOnce(actor: Actor, sessionId: string, meta: Meta, opts: Fin
             promocional: st.promotional,
           })),
           claimsComercialesAutorizados: claimsForPrompt,
+          ...(restrictions.length ? { nuncaPrometer: restrictions.map((r) => r.text) } : {}),
           outcomeHint: outcome,
           principles: [
             "Desempeño ≠ resultado comercial",

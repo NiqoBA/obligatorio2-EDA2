@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isPlanMode } from "@/modules/catalog/authoring";
 import { audienceInputSchema, overlapsAudience, requireAudienceAccess, requireAudienceWrite, resolveAudience, visibleIn } from "@/modules/catalog/audience";
 import { createHash, randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -641,6 +642,19 @@ export async function startImportBatch(
     throw new DomainError("VALIDATION", "El lote no tiene documentos");
   }
 
+  // Plan mode: the product's monthly AI cap is checked before spending anything.
+  if (await isPlanMode(db, batch.productId)) {
+    const { planBudget } = await import("@/modules/plan/cost");
+    const budget = await planBudget(batch.productId, items.length);
+    if (budget.over) {
+      throw new DomainError(
+        "VALIDATION",
+        `Se alcanzó el tope mensual de IA de este producto (USD ${budget.spentThisMonthUsd.toFixed(2)} de ${budget.monthlyCapUsd?.toFixed(2)}). Subí el tope o esperá al mes próximo.`,
+        { monthlyCapReached: true },
+      );
+    }
+  }
+
   // Rough cost estimate: ~4k tokens in + 1k out per doc for classify+extract
   const estDocs = items.length;
   const env = getEnv();
@@ -790,6 +804,15 @@ async function maybeAdvanceBatch(batchId: string) {
         updatedAt: new Date(),
       })
       .where(eq(importBatches.id, batchId));
+    // Plan mode: the batch is integrated into the product's knowledge automatically (no card review).
+    if (!allFailed) {
+      const { enqueuePlanIntegration } = await import("@/modules/plan/integrate");
+      const r = await enqueuePlanIntegration(batchId);
+      if (r.queued) {
+        const { kickJobs } = await import("@/modules/processing/runner");
+        void kickJobs();
+      }
+    }
   }
 }
 

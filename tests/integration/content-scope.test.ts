@@ -32,6 +32,8 @@ function minimalRow(name: keyof typeof AUDIENCE_TABLES, marketId: string): Recor
       return base;
     case "commercial_claims":
       return { ...base, claimCode: slug, exactText: "Texto" };
+    case "product_restrictions":
+      return { ...base, text: "No prometer plazos que no figuran en el material." };
     default:
       return { ...base, slug, title: "Título" };
   }
@@ -67,6 +69,7 @@ describe("Alcance explícito del contenido (migración 0022)", () => {
       "research_runs",
       "roleplay_sessions", // a result: keeps the market of the visit
       "product_markets",
+      "plan_questions", // a question to the manager in the market where it arose
     ]);
     const keyed = Object.values(schema)
       .filter((v) => is(v, PgTable))

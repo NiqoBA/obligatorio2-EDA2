@@ -58,7 +58,8 @@ export const usageClassification = pgEnum("usage_classification", [
 
 export const difficultyLevel = pgEnum("difficulty_level", ["basic", "intermediate", "advanced"]);
 
-export const cardOrigin = pgEnum("card_origin", ["ai_extraction", "manual", "research"]);
+/** manager = knowledge given by the manager in the Asistente (plan mode), with a manager_statement quote. */
+export const cardOrigin = pgEnum("card_origin", ["ai_extraction", "manual", "research", "manager"]);
 
 export const approvalAction = pgEnum("approval_action", [
   "submitted",
@@ -90,6 +91,8 @@ export const evidenceKind = pgEnum("evidence_kind", [
   "document_chunk",
   "bibliographic_reference",
   "external_source",
+  /** Verbatim words of the manager (Asistente), with who and when. */
+  "manager_statement",
 ]);
 
 export const jobKind = pgEnum("job_kind", [

@@ -13,8 +13,7 @@ import {
   learningPrograms,
   markets,
   productMarkets,
-  roleplayScenarios,
-} from "@/db/schema";
+  roleplayScenarios, productRestrictions } from "@/db/schema";
 import type { ContentScope } from "@/db/schema/_shared";
 import { DomainError } from "@/lib/errors";
 import { recordAudit } from "@/modules/audit/service";
@@ -36,6 +35,7 @@ export const AUDIENCE_TABLES = {
   learning_programs: learningPrograms,
   roleplay_scenarios: roleplayScenarios,
   assessment_blueprints: assessmentBlueprints,
+  product_restrictions: productRestrictions,
 } as const;
 
 type AudienceTable = { scope: PgColumn; audienceMarketIds: PgColumn };

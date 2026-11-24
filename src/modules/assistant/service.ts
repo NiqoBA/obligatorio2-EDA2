@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isPlanMode } from "@/modules/catalog/authoring";
+import { planBudget } from "@/modules/plan/cost";
 import { type AudienceInput, requireAudienceWrite, resolveAudience } from "@/modules/catalog/audience";
 import { and, asc, count, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { getDb } from "@/db/client";
@@ -369,6 +371,9 @@ async function importView(a: ArtifactRow, scopes: ProductMarketScope[]): Promise
     })),
     scope: scopeLabel(scopes, a),
     batch,
+    plan: (await isPlanMode(getDb(), a.productId))
+      ? await planBudget(a.productId, batch?.itemCount || (a.files ?? []).filter((f) => !f.removed).length)
+      : null,
   };
 }
 

@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
  * ONLY through `visibleIn` / `requireAudienceAccess` (modules/catalog/audience.ts). A new exact
  * filter `eq(<content table>.marketId, …)` (or its SQL equivalent) outside the helper fails here.
  */
-const CONTENT = ["documents", "importBatches", "knowledgeCards", "commercialClaims", "learningPrograms", "roleplayScenarios", "assessmentBlueprints"];
-const RAW = ["documents", "import_batches", "knowledge_cards", "commercial_claims", "learning_programs", "roleplay_scenarios", "assessment_blueprints"];
+const CONTENT = ["documents", "importBatches", "knowledgeCards", "commercialClaims", "learningPrograms", "roleplayScenarios", "assessmentBlueprints", "productRestrictions"];
+const RAW = ["documents", "import_batches", "knowledge_cards", "commercial_claims", "learning_programs", "roleplay_scenarios", "assessment_blueprints", "product_restrictions"];
 const PATTERNS = [
   new RegExp(`eq\\(\\s*(${CONTENT.join("|")})\\.marketId`),
   new RegExp(`\\$\\{(${CONTENT.join("|")})\\.marketId\\}\\s*=`),

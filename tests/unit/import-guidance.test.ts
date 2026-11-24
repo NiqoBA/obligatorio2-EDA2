@@ -15,6 +15,7 @@ function view(over: Partial<ImportArtifactView> = {}, batch: Partial<Batch> | nu
     missing: [],
     files: [file("f1")],
     scope: { productName: "P", marketCode: "MX" },
+    plan: null,
     batch: batch
       ? {
           id: "b",

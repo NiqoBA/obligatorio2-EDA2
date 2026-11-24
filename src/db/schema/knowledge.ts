@@ -177,15 +177,18 @@ export const cardEvidence = pgTable(
     /** Human-readable locator, e.g. "p. 4" or "Sección: Resultados". */
     locator: text("locator"),
     note: text("note"),
+    /** manager_statement: the manager who said it (quote = their words, locator = where/when). */
+    statedById: uuid("stated_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
     index("card_evidence_version_idx").on(t.cardVersionId),
     check(
       "card_evidence_target",
-      sql`(${t.kind} = 'document_chunk' AND ${t.chunkId} IS NOT NULL)
-        OR (${t.kind} = 'bibliographic_reference' AND ${t.referenceId} IS NOT NULL)
-        OR (${t.kind} = 'external_source' AND ${t.sourceId} IS NOT NULL)`,
+      sql`(${t.kind}::text = 'document_chunk' AND ${t.chunkId} IS NOT NULL)
+        OR (${t.kind}::text = 'bibliographic_reference' AND ${t.referenceId} IS NOT NULL)
+        OR (${t.kind}::text = 'external_source' AND ${t.sourceId} IS NOT NULL)
+        OR (${t.kind}::text = 'manager_statement' AND ${t.quote} IS NOT NULL)`,
     ),
   ],
 );

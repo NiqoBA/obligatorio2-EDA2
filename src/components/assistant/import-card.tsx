@@ -3,6 +3,7 @@
 import { AudiencePicker } from "@/components/audience-picker";
 import type { AudienceChoice } from "@/modules/assistant/contracts";
 import Link from "next/link";
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, FileText, Loader2, PackagePlus, RotateCcw, X } from "lucide-react";
 import {
@@ -398,11 +399,19 @@ export function ImportCard({
             </span>
           </div>
           <Bar value={batch.itemCount ? (done / batch.itemCount) * 100 : 0} />
+          {view.plan ? (
+            <p className="text-sm" data-plan-mode>
+              {finished
+                ? "Material integrado en la base de conocimiento del producto. El plan se arma a partir de todo lo cargado: no hace falta revisar fichas."
+                : "Leyendo cada documento con sus citas e integrándolo en la base de conocimiento del producto."}
+            </p>
+          ) : (
           <p className="text-sm">
             Propuestas de fichas generadas por el pipeline: <strong>{batch.cardsGenerated}</strong>
             {batch.cardsGenerated > 0 && " (pendientes de revisión, sin publicar)"}
           </p>
-          {batch.cards.length > 0 && (
+          )}
+          {!view.plan && batch.cards.length > 0 && (
             <ul className="space-y-1" aria-label="Fichas generadas">
               {batch.cards.map((c) => (
                 <li key={c.id}>
@@ -452,6 +461,27 @@ export function ImportCard({
           <p>{guide.message}</p>
         </div>
       </div>
+
+      {view.plan && !started && (
+        <div
+          data-plan-budget
+          role={view.plan.over || view.plan.near ? "alert" : undefined}
+          className={cn("rounded-xl p-2.5 text-xs", view.plan.over ? "bg-destructive-soft text-destructive" : view.plan.near ? "bg-warning-soft" : "bg-muted")}
+        >
+          <p>
+            Costo estimado de IA de esta carga: <strong>~USD {view.plan.estimateUsd.toFixed(2)}</strong> (lectura de documentos, integración y armado del plan).
+          </p>
+          <p className="mt-1">
+            Este mes: USD {view.plan.spentThisMonthUsd.toFixed(2)}
+            {view.plan.monthlyCapUsd != null ? ` de un tope de USD ${view.plan.monthlyCapUsd.toFixed(2)}` : " (sin tope mensual)"}.
+            {view.plan.over
+              ? " Se alcanzó el tope: no se puede procesar hasta el mes próximo o hasta subir el tope."
+              : view.plan.near
+                ? " Con esta carga te acercás al tope mensual."
+                : ""}
+          </p>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="bg-destructive-soft text-destructive rounded-xl p-2.5 text-xs">

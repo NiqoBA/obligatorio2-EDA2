@@ -1,5 +1,6 @@
 import "server-only";
 
+import { activeRestrictions } from "@/modules/plan/restrictions";
 import { visibleIn } from "@/modules/catalog/audience";
 import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -56,6 +57,7 @@ Reglas absolutas:
 10. Si evidenceSufficient es false o no hay fichas, decí explícitamente que no hay conocimiento aprobado suficiente para responder y no completes con conocimiento general.
 11. Fichas de uso interno operativo: sirven para capacitación interna (procesos, preguntas frecuentes, materiales). Nunca las presentes como mensaje autorizado para clientes.
 12. Incluí en usedCardIds las fichas que efectivamente usaste para que el representante pueda consultarlas.
+13. Si DATOS trae nuncaPrometer, nunca sugieras prometerle al cliente nada de esa lista; si te lo preguntan, explicá que no se puede prometer.
 Respondé SIEMPRE con el esquema estructurado (message + actions).`;
 
 export async function startCoachSession(
@@ -338,6 +340,8 @@ async function prepareCoachTurn(actor: Actor, sessionId: string, raw: z.input<ty
     retrieval = { hits: [], sufficient: false, bestRelevance: 0, consideredCards: 0 };
   }
 
+  // What sellers must never promise (plan mode restrictions), read in parallel with the claims.
+  const restrictionsP = activeRestrictions({ organizationId: actor.organizationId, productId: session.plan.productId, marketId: session.plan.marketId }).catch(() => []);
   let approvedClaims: { claimCode: string; exactText: string; allowedContext: string | null; mandatoryLimitations: string | null }[] = [];
   try {
     const { listApprovedClaims } = await import("@/modules/claims/service");
@@ -355,6 +359,7 @@ async function prepareCoachTurn(actor: Actor, sessionId: string, raw: z.input<ty
     approvedClaims = [];
   }
 
+  const restrictions = await restrictionsP;
   const filtered = retrieval.hits;
 
   const dataBlock = {
@@ -396,6 +401,7 @@ async function prepareCoachTurn(actor: Actor, sessionId: string, raw: z.input<ty
     })),
     evidenceSufficient: retrieval.sufficient,
     approvedCommercialClaims: approvedClaims,
+    ...(restrictions.length ? { nuncaPrometer: restrictions.map((r) => r.text) } : {}),
     commercialPhaseNote:
       approvedClaims.length === 0
         ? "No hay mensajes para clientes aprobados para este mercado/idioma. No enseñes mensajes promocionales autorizados."

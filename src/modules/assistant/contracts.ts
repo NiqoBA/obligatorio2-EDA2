@@ -317,6 +317,17 @@ export type ImportArtifactView = {
     zeroReasons: string[];
     href: string;
   };
+  /**
+   * Plan-mode product: the manager never reviews cards. Cost estimate of this upload (extraction,
+   * integration and plan) and the product's monthly AI spend against its cap. Null in card mode.
+   */
+  plan: null | {
+    estimateUsd: number;
+    spentThisMonthUsd: number;
+    monthlyCapUsd: number | null;
+    near: boolean;
+    over: boolean;
+  };
 };
 
 /** «Agregar producto»: created on confirmation (never by opening the task). */

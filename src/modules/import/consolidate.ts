@@ -297,6 +297,11 @@ export async function runBatchConsolidation(
     const { runSemanticConsolidation } = await import("./semantic-consolidation");
     return runSemanticConsolidation(job, workerId);
   }
+  if (job.result?.mode === "plan_integrate") {
+    // Plan mode: consolidation + automatic acceptance + conflicts + questions (modules/plan).
+    const { runPlanIntegration } = await import("@/modules/plan/integrate");
+    return runPlanIntegration(job, workerId);
+  }
   const failedOnly = Boolean(job.result?.failedOnly);
   if (!batchId) throw new DomainError("VALIDATION", "Trabajo de consolidación sin batchId");
 

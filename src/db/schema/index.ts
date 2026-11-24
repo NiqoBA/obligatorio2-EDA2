@@ -8,3 +8,4 @@ export * from "./pedagogy";
 export * from "./roleplay";
 export * from "./import";
 export * from "./assistant";
+export * from "./plan";

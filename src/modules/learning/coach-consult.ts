@@ -1,5 +1,6 @@
 import "server-only";
 
+import { activeRestrictions } from "@/modules/plan/restrictions";
 import { claimsVisibleIn } from "@/modules/claims/service";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
@@ -48,6 +49,7 @@ C. «¿Qué le puedo decir al cliente…?», «¿cómo se lo explico…?», «¿
 D. Fichas de "capacitación" sirven para entender, no son mensajes para clientes. Fichas de "uso interno operativo" (procesos, logística, preguntas frecuentes) son solo para el representante: nunca las presentes como algo para decirle al cliente.
 E. Datos personales y casos individuales: nunca pidas datos identificables de clientes ni de terceros. Si te piden decidir sobre un caso individual concreto de una persona (qué le corresponde, cómo interpretar su situación particular), intent="patient_case": explicá que el Coach no resuelve casos individuales, que esa decisión corresponde a quien tiene la responsabilidad profesional, y ofrecé la información general aprobada que aplique.
 F. Fuera de producto y proceso de SouthGenetics → intent="out_of_scope", respuesta breve.
+H. Si DATOS trae nuncaPrometer, nunca sugieras prometerle al cliente nada de esa lista; si te preguntan por eso, decí en una frase que no se puede prometer.
 G. Citas completas: cada afirmación de message tiene que estar en el excerpt de una ficha de DATOS, y esa ficha tiene que estar en usedCardIds. Si una afirmación no está en ninguna ficha de DATOS (por ejemplo, qué no sustituye un puntaje), omitila aunque te parezca correcta. usedCardIds: todas las fichas que respaldan lo que escribiste y ninguna otra.
 Respondé SIEMPRE con el esquema estructurado.`;
 
@@ -438,7 +440,8 @@ export async function streamConsultTurn(
     opts.emit({ type: "user_message", id });
     mark("saved");
   });
-  const [, [retrieval, claims]] = await Promise.all([savedP, retrievalP]);
+  const restrictionsP = activeRestrictions({ organizationId: actor.organizationId, productId: sc.productId, marketId: sc.marketId }).catch(() => []);
+  const [, [retrieval, claims], restrictions] = await Promise.all([savedP, retrievalP, restrictionsP]);
   mark("retrieval");
   // Source evidence for the citations: loaded while the model generates (not needed by the prompt).
   // Off the critical path (during generation): sources and full texts of the hits, which the
@@ -465,6 +468,7 @@ export async function streamConsultTurn(
     })),
     evidenceSufficient: retrieval.sufficient,
     approvedCommercialClaims: claims.map((c) => ({ claimCode: c.claimCode, exactText: c.exactText, allowedContext: c.allowedContext, mandatoryLimitations: c.mandatoryLimitations })),
+    ...(restrictions.length ? { nuncaPrometer: restrictions.map((r) => r.text) } : {}),
     note:
       retrieval.hits.length === 0
         ? "NO HAY FICHAS APROBADAS recuperadas para esta pregunta en este mercado. No inventes contenido."
