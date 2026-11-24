@@ -4,11 +4,12 @@ import { AudiencePicker } from "@/components/audience-picker";
 import { LATAM_CODES, LATAM_COUNTRIES } from "@/lib/latam";
 import Link from "next/link";
 import { useRef, useState, useTransition } from "react";
-import { CheckCircle2, ExternalLink, FileUp, Package, SlidersHorizontal, UploadCloud, X } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileUp, GraduationCap, Package, SlidersHorizontal, UploadCloud, X } from "lucide-react";
 import {
   createImportTaskAction,
   createProductTaskAction,
   type TaskActionResult,
+  openPlanTaskAction,
 } from "@/app/(app)/gerente/asistente/actions";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { isSameProduct } from "@/lib/product-slug";
@@ -452,5 +453,55 @@ export function ProductCard({ view }: { view: ProductArtifactView }) {
         </a>
       </footer>
     </article>
+  );
+}
+
+
+/** «Plan de capacitación» (plan-mode products): opens the plan card in the conversation. */
+export function PlanTaskIntro({ task, conversationId, onDone }: { task: Extract<AssistantTask, { kind: "plan" }>; conversationId: () => string; onDone: Done }) {
+  const [error, setError] = useState<string | null>(null);
+  const [pending, start] = useTransition();
+  const clientId = useRef<string | null>(null);
+  const icon = <GraduationCap className="size-5" aria-hidden />;
+  if (!task.allowed) {
+    return (
+      <TaskShell icon={icon} title="Plan de capacitación">
+        <Forbidden what="gestionar el plan de capacitación" />
+      </TaskShell>
+    );
+  }
+  if (!task.planMode) {
+    return (
+      <TaskShell icon={icon} title="Plan de capacitación" scope={task.scopeLabel}>
+        <p className="text-muted-foreground rounded-xl border p-3 text-sm">Este producto se gestiona aprobando fichas. El plan se revisa en Programa.</p>
+      </TaskShell>
+    );
+  }
+  const open = () =>
+    start(async () => {
+      setError(null);
+      clientId.current ??= crypto.randomUUID();
+      const r = await openPlanTaskAction(conversationId(), clientId.current);
+      if (r.ok) onDone(r);
+      else setError(r.error);
+    });
+  return (
+    <TaskShell icon={icon} title="Plan de capacitación" scope={task.scopeLabel}>
+      <p className="text-muted-foreground text-sm">
+        {task.hasPlan
+          ? "El plan se armó a partir de toda la documentación integrada. Revisalo y pedime cambios: una fase, un tema, una diapositiva o un dato. Las fichas no se revisan una por una: publicar el plan aprueba el conocimiento que usa."
+          : "Todavía no hay un plan: se arma solo cuando termina de integrarse la documentación que subas."}
+      </p>
+      {task.hasPlan && (
+        <Button onClick={open} disabled={pending}>
+          {pending ? "Abriendo…" : "Abrir el plan"}
+        </Button>
+      )}
+      {error && (
+        <p role="alert" className="bg-destructive-soft text-destructive rounded-xl p-2.5 text-xs">
+          {error}
+        </p>
+      )}
+    </TaskShell>
   );
 }

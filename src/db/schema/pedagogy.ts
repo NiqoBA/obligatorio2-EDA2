@@ -54,6 +54,14 @@ export const competencies = pgTable(
 
 /* ─── Learning programs (versioned) ─── */
 
+export type PublishedPlanLayout = {
+  phases: { order: number; title: string; description: string }[];
+  complementaryCardIds: string[];
+  slideEdits?: Record<string, { title?: string | null; hidden?: boolean }>;
+  extraSlides?: { key: string; kind: "intro" | "transition"; afterKey: string; title: string }[];
+  proposalId: string;
+};
+
 export const learningPrograms = pgTable(
   "learning_programs",
   {
@@ -95,6 +103,11 @@ export const learningProgramVersions = pgTable(
     versionNumber: integer("version_number").notNull(),
     status: programStatus("status").notNull().default("draft"),
     changelog: text("changelog"),
+    /**
+     * Plan mode: the published plan's layout (phase texts, complementary material, slide titles /
+     * hidden). NULL for versions published card by card.
+     */
+    planLayout: jsonb("plan_layout").$type<PublishedPlanLayout | null>(),
     publishedAt: tsz("published_at"),
     publishedById: uuid("published_by_id").references(() => users.id, { onDelete: "set null" }),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),

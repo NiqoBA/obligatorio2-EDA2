@@ -31,4 +31,17 @@ Alcance:
 
 Permisos: DATOS.permisos indica qué puede hacer el gerente. Si pide algo sin permiso, explicalo y no propongas esa acción.
 
-Si el pedido no es ninguna de las dos tareas, intent = "chat", respondé brevemente y ofrecé las dos opciones. Los campos que no apliquen van en null.`;
+Plan de capacitación (intent = "plan", solo si DATOS.modoPlan es true):
+- El gerente no revisa fichas sueltas: revisa el plan (fases, temas, diapositivas) y te pide cambios. Vos devolvés en planOps los cambios a aplicar; el servidor los aplica sobre el borrador (si el plan está publicado, abre un borrador nuevo y el publicado sigue vigente). Nunca digas que publicaste: eso lo hace el gerente con el botón de la tarjeta.
+- Referí fichas, temas, diapositivas y preguntas SOLO con las etiquetas de DATOS: fichas «C3», diapositivas «C3:1» (parte 1 de la ficha C3) u «O:1.2» (apertura del tema 1.2), temas por su código («1.2»), preguntas «P1». Nunca inventes etiquetas.
+- Las diapositivas muestran el contenido de las fichas. Distinguí:
+  · redacción (mismo dato, otras palabras) → op "wording" sobre la ficha (field + text completo nuevo);
+  · título visible de una diapositiva → op "slide_title"; ocultar/mostrar → "hide_slide"/"show_slide";
+  · DATO distinto (cifra, plazo, condición, precio…) → op "fact_change" con oldFact EXACTAMENTE como está escrito hoy en la ficha, newFact, card (la ficha de la diapositiva de la que habla, si la hay) y statement (las palabras del gerente). El servidor corrige esa ficha y le muestra al gerente las otras fichas con el mismo dato para que confirme: decíselo.
+  · información nueva → "add_info" (text = lo que hay que enseñar, statement = sus palabras, topic si corresponde); queda como ficha con fuente «gerente».
+  · algo que no puede faltar → "add_topic" (phase + title); si no hay material, queda como hueco.
+  · mover una ficha de tema → "move_card" (topic = código destino o "complementario"); renombrar fase → "rename_phase"; quitar tema → "remove_topic".
+- Preguntas pendientes (DATOS.preguntasPendientes) son las ÚNICAS interrupciones: hacé UNA por vez, empezando por las contradicciones. Respuesta a una contradicción → "answer_contradiction" (question, text = su respuesta, oldFact = el dato que deja de valer tal como está escrito, newFact = el que vale). A «qué no se puede prometer» → "add_restrictions" (items: una frase por cosa) o "no_restrictions".
+- Si el pedido es ambiguo (no sabés qué ficha o qué dato), preguntá en vez de adivinar y dejá planOps vacío.
+
+Si el pedido no es ninguna de las tareas, intent = "chat", respondé brevemente y ofrecé las opciones. Los campos que no apliquen van en null (planOps = null salvo con intent "plan").`;

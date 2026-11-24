@@ -19,7 +19,8 @@ import {
   type ScenarioArtifactView,
 } from "@/modules/assistant/contracts";
 import type { TaskActionResult } from "@/app/(app)/gerente/asistente/actions";
-import { ImportTaskForm, ProductCard, ProductTaskForm, ScenarioTaskIntro } from "./task-panels";
+import { ImportTaskForm, PlanTaskIntro, ProductCard, ProductTaskForm, ScenarioTaskIntro } from "./task-panels";
+import { PlanCard } from "./plan-card";
 import { formatBytes, newLocalId, registerFile } from "./file-registry";
 import { ImportCard } from "./import-card";
 import { ScenarioCard } from "./scenario-card";
@@ -304,6 +305,8 @@ export function AssistantClient({
             <ProductTaskForm task={task} conversationId={taskConversationId} onDone={onTaskDone} />
           ) : empty && (task?.kind === "material" || task?.kind === "fichas") ? (
             <ImportTaskForm task={task} conversationId={taskConversationId} onDone={onTaskDone} maxFileMb={limits.maxFileMb} />
+          ) : empty && task?.kind === "plan" ? (
+            <PlanTaskIntro task={task} conversationId={taskConversationId} onDone={onTaskDone} />
           ) : empty && task?.kind === "escenario" ? (
             <ScenarioTaskIntro
               task={task}
@@ -363,6 +366,8 @@ export function AssistantClient({
                       <ScenarioCard key={id} view={a as ScenarioArtifactView} onChange={updateArtifact} />
                     ) : a.kind === "product" ? (
                       <ProductCard key={id} view={a} />
+                    ) : a.kind === "plan" ? (
+                      <PlanCard key={id} view={a} onChange={updateArtifact} />
                     ) : (
                       <ImportCard key={id} view={a as ImportArtifactView} onChange={updateArtifact} limits={limits} autoTransfer={autoTransfer.has(id)} />
                     );

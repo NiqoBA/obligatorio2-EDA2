@@ -677,7 +677,9 @@ export async function getProposalPhasePresentation(actor: Actor, proposalId: str
         .from(knowledgeCards)
         .where(and(inArray(knowledgeCards.id, cardIds), eq(knowledgeCards.organizationId, actor.organizationId), visibleIn(knowledgeCards, row.marketId), isNull(knowledgeCards.archivedAt)))
     : [];
-  const versionOf = new Map(cards.map((c) => [c.id, (c.published ?? c.current)!]));
+  // Plan drafts show the working version of each card (the one publishing will approve).
+  const plan = isPlanDraft(row.proposal);
+  const versionOf = new Map(cards.map((c) => [c.id, (plan ? (c.current ?? c.published) : (c.published ?? c.current))!]));
   const content = await presentationContent([...versionOf.values()].filter(Boolean));
   const blocks: PresentationBlock[] = objectives.map((o) => ({
     id: o.code,
@@ -728,7 +730,7 @@ export async function getProposalComplementaryPresentation(actor: Actor, proposa
     .select({ id: knowledgeCards.id, published: knowledgeCards.publishedVersionId, current: knowledgeCards.currentVersionId })
     .from(knowledgeCards)
     .where(and(inArray(knowledgeCards.id, cardIds), eq(knowledgeCards.organizationId, actor.organizationId), visibleIn(knowledgeCards, row.marketId), isNull(knowledgeCards.archivedAt)));
-  const versionOf = new Map(cards.map((c) => [c.id, (c.published ?? c.current)!]));
+  const versionOf = new Map(cards.map((c) => [c.id, (c.current ?? c.published)!]));
   const content = await presentationContent([...versionOf.values()].filter(Boolean));
   const blocks: PresentationBlock[] = [
     {

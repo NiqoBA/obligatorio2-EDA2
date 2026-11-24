@@ -341,6 +341,7 @@ describe("Asistente · permisos y aislamiento", () => {
       scenarioTarget: null,
       scenario: null,
       importDetails: { title: "Lote", confidentiality: "internal" },
+      planOps: null,
     });
     const { done } = await turn(s.manager, randomUUID(), "Procesá esto para Colombia", { attachments: [att("a.txt")] });
     const [row] = await getDb().select().from(assistantArtifacts).where(eq(assistantArtifacts.id, done!.artifacts[0]!.id));
@@ -464,6 +465,7 @@ describe("Asistente · la guía del chat coincide con la tarjeta del lote", () =
     scenarioTarget: null,
     scenario: null,
     importDetails: intent === "import" ? { title: "[QA sintético] Lote guía", confidentiality } : null,
+    planOps: null,
   });
   const txt = (n: string) => Buffer.from(`[QA SINTETICO] ${n} procedimiento administrativo ficticio.`, "utf8");
 
@@ -489,7 +491,7 @@ describe("Asistente · la guía del chat coincide con la tarjeta del lote", () =
     expect(after.primary?.label).toBe("Reanudar transferencia");
 
     // A generic question while the card is in progress also ends with the card's step.
-    fake.override = () => ({ reply: "Claro, te ayudo.", intent: "chat", scopeKey: null, scenarioTarget: null, scenario: null, importDetails: null });
+    fake.override = () => ({ reply: "Claro, te ayudo.", intent: "chat", scopeKey: null, scenarioTarget: null, scenario: null, importDetails: null, planOps: null });
     const generic = await turn(s.manager, conv, "¿Y ahora qué hago?");
     expect(generic.done!.message.content).toContain(`**Siguiente paso:** ${after.message}`);
   });

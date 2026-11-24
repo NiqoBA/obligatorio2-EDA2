@@ -6,7 +6,7 @@
  * without spending OpenAI tokens. It produces the SAME Structured Output the real model must
  * produce, and goes through the same validation.
  */
-import { ATTITUDES, type AssistantTurn, type Confidentiality, emptyProposal, type ScenarioProposal } from "./contracts";
+import { ATTITUDES, type AssistantTurn, type Confidentiality, emptyProposal, type PlanOpModel, type ScenarioProposal } from "./contracts";
 
 export type ScriptedContext = {
   text: string;
@@ -17,7 +17,72 @@ export type ScriptedContext = {
   hasImport?: boolean;
   productName: string;
   marketName: string;
+  /** Plan-mode product: tags the scripted double may refer to (same as the real model sees). */
+  plan?: { cardByTag: Map<string, string>; questionByTag: Map<string, { id: string; kind: "contradiction" | "restriction" }>; prompt: Record<string, unknown> } | null;
 };
+
+const planOp = (o: Partial<PlanOpModel> & { op: PlanOpModel["op"] }): PlanOpModel => ({
+  phase: null,
+  topic: null,
+  card: null,
+  slide: null,
+  question: null,
+  field: null,
+  text: null,
+  title: null,
+  oldFact: null,
+  newFact: null,
+  statement: null,
+  items: null,
+  ...o,
+});
+
+/**
+ * Plan-mode requests the double understands (Spanish, deterministic):
+ *  «el reembolso es en 5 días, no en 72 horas» (data change) · «nunca prometer …» (restriction) ·
+ *  «sin restricciones» · «cambiá el título de la fase 1 a …» · «ocultá la diapositiva C2:1» ·
+ *  «agregá el tema … en la fase 1» · «agregá que …» (new information) · «vale …» (contradiction).
+ */
+function scriptedPlanTurn(t: string, plan: NonNullable<ScriptedContext["plan"]>): AssistantTurn | null {
+  const base = { scopeKey: null, scenarioTarget: null, scenario: null, importDetails: null, intent: "plan" as const };
+  const cards = ((plan.prompt.fichasDelConocimientoIntegrado as { ficha: string; titulo: string; concepto: string }[] | undefined) ?? []);
+  const questionTag = (kind: "contradiction" | "restriction") => [...plan.questionByTag].find(([, q]) => q.kind === kind)?.[0] ?? null;
+  const lower = t.toLowerCase();
+
+  const fact = /\ben\s+([^,]+?),\s*no\s+en\s+([^.?!]+)/i.exec(t);
+  if (fact) {
+    const newFact = fact[1]!.trim();
+    const oldFact = fact[2]!.trim();
+    const card = cards.find((c) => c.concepto.toLowerCase().includes(oldFact.toLowerCase()))?.ficha ?? null;
+    const contradiction = questionTag("contradiction");
+    const ops = contradiction
+      ? [planOp({ op: "answer_contradiction", question: contradiction, text: t, oldFact, newFact })]
+      : [planOp({ op: "fact_change", card, oldFact, newFact, statement: t })];
+    return { ...base, reply: `Corrijo el dato: «${oldFact}» pasa a «${newFact}».`, planOps: ops };
+  }
+  const never = /(?:nunca|no se puede|no pueden)\s+promet\w*\s+(.+)/i.exec(t);
+  if (never) {
+    const items = never[1]!.split(/\s*(?:;|\by\b(?=\s+(?:que|el|la|los|las|un|una)\b))\s*/).map((x) => `No prometer ${x.trim().replace(/[.]$/, "")}`).filter((x) => x.length > 12);
+    return { ...base, reply: "Lo registro como algo que nunca se le promete a un cliente.", planOps: [planOp({ op: "add_restrictions", question: questionTag("restriction"), items })] };
+  }
+  if (/sin restricciones|no hay restricciones|nada que no se pueda prometer/.test(lower)) {
+    const q = questionTag("restriction");
+    return { ...base, reply: "Entendido: por ahora no hay restricciones.", planOps: q ? [planOp({ op: "no_restrictions", question: q })] : [] };
+  }
+  const rename = /t[ií]tulo de la fase\s+(\d+)\s+a\s+[«"]?([^»"]+)[»"]?/i.exec(t);
+  if (rename) return { ...base, reply: "Cambio el título de la fase.", planOps: [planOp({ op: "rename_phase", phase: Number(rename[1]), title: rename[2]!.trim() })] };
+  const hide = /ocult\w*\s+la diapositiva\s+(C\d+:\d+|O:[\w.]+)/i.exec(t);
+  if (hide) return { ...base, reply: "Oculto esa diapositiva.", planOps: [planOp({ op: "hide_slide", slide: hide[1]! })] };
+  const topic = /agreg\w*\s+(?:el|un)\s+tema\s+[«"]?(.+?)[»"]?\s+en la fase\s+(\d+)/i.exec(t);
+  if (topic) return { ...base, reply: "Agrego el tema al plan.", planOps: [planOp({ op: "add_topic", phase: Number(topic[2]), title: topic[1]!.trim() })] };
+  const info = /agreg\w*\s+que\s+(.+)/i.exec(t);
+  if (info) {
+    const text = info[1]!.trim();
+    return { ...base, reply: "Sumo esa información al plan.", planOps: [planOp({ op: "add_info", text: text.charAt(0).toUpperCase() + text.slice(1), statement: t })] };
+  }
+  if (/plan|fase|diapositiva|tema/.test(lower)) return { ...base, reply: "Decime qué querés cambiar del plan: una fase, un tema, una diapositiva o un dato.", planOps: [] };
+  return null;
+}
 
 const has = (t: string, re: RegExp) => re.test(t.toLowerCase());
 
@@ -43,7 +108,11 @@ function objectiveOf(t: string): string {
 
 export function scriptedTurn(ctx: ScriptedContext): AssistantTurn {
   const t = ctx.text;
-  const base = { scopeKey: null, scenarioTarget: null, scenario: null, importDetails: null } as const;
+  const base = { scopeKey: null, scenarioTarget: null, scenario: null, importDetails: null, planOps: null } as const;
+  if (ctx.plan && ctx.attachments.length === 0) {
+    const planTurn = scriptedPlanTurn(t, ctx.plan);
+    if (planTurn) return planTurn;
+  }
 
   if (ctx.hasImport && ctx.attachments.length === 0 && has(t, /qu[eé] hago|puedo (iniciar|empezar|procesar)|siguiente paso|y ahora/)) {
     return { ...base, intent: "import", reply: "Te indico el estado del lote según la tarjeta.", importDetails: null };

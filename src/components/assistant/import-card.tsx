@@ -87,7 +87,8 @@ export function ImportCard({
   const pendingFiles = files.filter((f) => !f.uploaded);
   const batch = view.batch;
   const started = !!batch && !batch.acceptsFiles;
-  const finished = !!batch && FINISHED.includes(batch.status);
+  // Plan mode: the upload is finished only once it is integrated (the plan is updated last).
+  const finished = !!batch && (view.plan ? ["completed", "failed", "cancelled"] : FINISHED).includes(batch.status);
 
   // Real progress: poll the batch while the worker is processing (also after a reload).
   useEffect(() => {
@@ -400,11 +401,20 @@ export function ImportCard({
           </div>
           <Bar value={batch.itemCount ? (done / batch.itemCount) * 100 : 0} />
           {view.plan ? (
-            <p className="text-sm" data-plan-mode>
-              {finished
-                ? "Material integrado en la base de conocimiento del producto. El plan se arma a partir de todo lo cargado: no hace falta revisar fichas."
-                : "Leyendo cada documento con sus citas e integrándolo en la base de conocimiento del producto."}
-            </p>
+            <div className="space-y-2 text-sm" data-plan-mode>
+              <p>
+                {batch.status === "completed"
+                  ? "Material integrado en la base de conocimiento del producto y plan actualizado. No hace falta revisar fichas: revisá el plan."
+                  : batch.status === "consolidating" || batch.status === "ready_for_consolidation"
+                    ? "Integrando todo el material: se unen duplicados, se detectan contradicciones y se arma el plan."
+                    : "Leyendo cada documento con sus citas."}
+              </p>
+              {batch.status === "completed" && (
+                <a href="/gerente/asistente/tarea?tipo=plan" className={buttonVariants({ size: "sm" })}>
+                  Ver el plan de capacitación
+                </a>
+              )}
+            </div>
           ) : (
           <p className="text-sm">
             Propuestas de fichas generadas por el pipeline: <strong>{batch.cardsGenerated}</strong>

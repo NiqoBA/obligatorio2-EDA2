@@ -89,7 +89,7 @@ export const assistantArtifacts = pgTable(
     marketId: uuid("market_id")
       .notNull()
       .references(() => markets.id, { onDelete: "restrict" }),
-    kind: text("kind").notNull(), // scenario | import
+    kind: text("kind").notNull(), // scenario | import | plan
     /** scenario: proposal | saving | saved · import: collecting | creating | ready | starting | started */
     status: text("status").notNull(),
     revision: integer("revision").notNull().default(1),

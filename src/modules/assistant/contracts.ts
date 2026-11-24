@@ -186,9 +186,56 @@ export function toScenarioServiceInput(p: ScenarioProposal) {
  * The model never sends database ids: `scopeKey` is one of the opaque keys listed in the prompt
  * (validated against the actor's accessible scopes) and `scenarioTarget` is resolved by the server.
  */
+/**
+ * One change to the training plan (plan-mode products). The model refers to cards, questions and
+ * slides by the short tags listed in DATOS (C3, P1, C3:1, O:1.2) — never by database ids.
+ */
+export const PLAN_OPS = [
+  "rename_phase",
+  "slide_title",
+  "hide_slide",
+  "show_slide",
+  "move_card",
+  "add_topic",
+  "remove_topic",
+  "wording",
+  "fact_change",
+  "add_info",
+  "answer_contradiction",
+  "add_restrictions",
+  "no_restrictions",
+] as const;
+export const planOpModelSchema = z.object({
+  op: z.enum(PLAN_OPS),
+  /** Phase number (rename_phase, add_topic). */
+  phase: z.number().int().nullable(),
+  /** Topic code inside the plan (e.g. «1.2»): target of move_card / add_info, remove_topic. */
+  topic: z.string().max(12).nullable(),
+  /** Card tag (C3): move_card, wording, fact_change (the card behind the slide). */
+  card: z.string().max(12).nullable(),
+  /** Slide tag (C3:1 or O:1.2): slide_title, hide_slide, show_slide. */
+  slide: z.string().max(20).nullable(),
+  /** Question tag (P1): answer_contradiction, add_restrictions, no_restrictions. */
+  question: z.string().max(12).nullable(),
+  /** wording: which card text changes. */
+  field: z.enum(["title", "mainConcept", "introExplanation", "advancedExplanation", "keyPoints", "limitations"]).nullable(),
+  /** New title / new text / description / the manager's answer. */
+  text: z.string().max(4000).nullable(),
+  /** add_info: short title of the new information. */
+  title: z.string().max(200).nullable(),
+  /** fact_change / answer_contradiction: the fact exactly as written today and its replacement. */
+  oldFact: z.string().max(300).nullable(),
+  newFact: z.string().max(300).nullable(),
+  /** The manager's own words (kept as the citation of a data change or new information). */
+  statement: z.string().max(2000).nullable(),
+  /** add_restrictions: one sentence per thing that must never be promised. */
+  items: z.array(z.string().max(500)).max(20).nullable(),
+});
+export type PlanOpModel = z.infer<typeof planOpModelSchema>;
+
 export const assistantTurnSchema = z.object({
   reply: z.string().max(4000),
-  intent: z.enum(["chat", "scenario", "import"]),
+  intent: z.enum(["chat", "scenario", "import", "plan"]),
   scopeKey: z.string().max(12).nullable(),
   scenarioTarget: z.enum(["new", "current"]).nullable(),
   scenario: scenarioProposalSchema.nullable(),
@@ -198,6 +245,8 @@ export const assistantTurnSchema = z.object({
       confidentiality: z.enum(CONFIDENTIALITY).nullable(),
     })
     .nullable(),
+  /** intent = plan: the changes to apply, in order (null otherwise). */
+  planOps: z.array(planOpModelSchema).max(12).nullable(),
 });
 export type AssistantTurn = z.infer<typeof assistantTurnSchema>;
 
@@ -348,12 +397,45 @@ export type ProductArtifactView = {
   links: { select: string; knowledge: string; material: string };
 };
 
-export type ArtifactView = ScenarioArtifactView | ImportArtifactView | ProductArtifactView;
+/** Plan card (plan-mode products): the training plan the manager reviews, iterates and publishes. */
+export type PlanArtifactView = {
+  id: string;
+  kind: "plan";
+  status: "draft" | "published";
+  revision: number;
+  proposalId: string;
+  scope: { productName: string; marketCode: string };
+  /** Published version this draft iterates on (null for the first plan). */
+  basedOnVersion: number | null;
+  phases: {
+    order: number;
+    title: string;
+    description: string;
+    previewHref: string;
+    topics: { code: string; title: string; cards: { cardId: string; title: string; pending: boolean }[] }[];
+  }[];
+  complementary: { count: number; previewHref: string | null };
+  gaps: string[];
+  questions: { id: string; tag: string; kind: "contradiction" | "restriction"; question: string }[];
+  pendingChanges: {
+    id: string;
+    oldFact: string;
+    newFact: string;
+    cards: { cardId: string; title: string; before: string; after: string }[];
+  }[];
+  restrictions: string[];
+  /** Why the plan cannot be published yet (empty = it can). */
+  blockers: string[];
+  canPublish: boolean;
+  published: null | { versionNumber: number; at: string };
+};
+
+export type ArtifactView = ScenarioArtifactView | ImportArtifactView | ProductArtifactView | PlanArtifactView;
 
 // ── Tasks opened from the management screens (Escenarios, Conocimiento) ───────
 
 /** `?tarea=` values: each opens its fields directly (no prompt needed for structured ones). */
-export const ASSISTANT_TASKS = ["escenario", "producto", "material", "fichas"] as const;
+export const ASSISTANT_TASKS = ["escenario", "producto", "material", "fichas", "plan"] as const;
 export type AssistantTaskKind = (typeof ASSISTANT_TASKS)[number];
 
 /** Server-resolved context of a task (validated against permissions and the actor's scopes). */
@@ -375,7 +457,8 @@ export type AssistantTask =
       suggestedTitle: string;
       /** Batch of origin (same product × market): files go into it while it accepts them, else into a new batch. */
       sourceBatch: null | { id: string; title: string; statusLabel: string; acceptsFiles: boolean; href: string };
-    };
+    }
+  | { kind: "plan"; allowed: boolean; scopeLabel: string; planMode: boolean; hasPlan: boolean };
 
 /**
  * Entry link of a task. It goes through /gerente/asistente/tarea, which validates the product ×

@@ -1,5 +1,8 @@
 import "server-only";
 
+import { type PlanContext, applyPlanTurn, hasPlan, nextQuestionText, planContextFor, planView } from "./plan-assistant";
+import { confirmPlanChange, discardPlanChange } from "@/modules/plan/edit";
+import { openPlanDraft } from "@/modules/plan/draft";
 import { isPlanMode } from "@/modules/catalog/authoring";
 import { planBudget } from "@/modules/plan/cost";
 import { type AudienceInput, requireAudienceWrite, resolveAudience } from "@/modules/catalog/audience";
@@ -223,6 +226,7 @@ async function artifactView(actor: Actor, a: ArtifactRow, scopes?: ProductMarket
   const sc = scopes ?? (await scopesFor(actor));
   if (a.kind === "scenario") return scenarioView(a, sc);
   if (a.kind === "import") return importView(a, sc);
+  if (a.kind === "plan") return planView(actor, a, scopeLabel(sc, a));
   return null;
 }
 
@@ -378,7 +382,7 @@ async function importView(a: ArtifactRow, scopes: ProductMarketScope[]): Promise
 }
 
 /** Own artifact only (through its conversation) + market access + permission for its kind. */
-async function getOwnArtifact(actor: Actor, artifactId: string, kind: "scenario" | "import"): Promise<ArtifactRow> {
+async function getOwnArtifact(actor: Actor, artifactId: string, kind: "scenario" | "import" | "plan"): Promise<ArtifactRow> {
   requireAssistant(actor);
   if (!/^[0-9a-f-]{36}$/i.test(artifactId)) throw new DomainError("NOT_FOUND", "Tarjeta no encontrada");
   const [row] = await getDb()
@@ -391,7 +395,7 @@ async function getOwnArtifact(actor: Actor, artifactId: string, kind: "scenario"
     throw new DomainError("NOT_FOUND", "Tarjeta no encontrada");
   }
   requireMarketAccess(actor, row.a.marketId);
-  requirePermission(actor, kind === "scenario" ? "roleplay:manage" : "documents:upload");
+  requirePermission(actor, kind === "scenario" ? "roleplay:manage" : kind === "plan" ? "learning:manage" : "documents:upload");
   return row.a;
 }
 
@@ -421,6 +425,8 @@ type TurnContext = {
   attachments: { localId: string; name: string; size: number; type: string }[];
   /** Card guidance of the latest import card BEFORE this turn (what its button offers now). */
   latestImportGuidance: ImportGuidance | null;
+  /** Plan-mode product: the plan as the model sees it (tags, open questions). Null otherwise. */
+  plan: PlanContext | null;
 };
 
 function scopeKeyMap(scopes: ProductMarketScope[]) {
@@ -449,6 +455,7 @@ function buildPrompt(actor: Actor, ctx: TurnContext): string {
             : null,
         }
       : null,
+    ...(ctx.plan ? { modoPlan: true, ...ctx.plan.prompt } : {}),
     historial: ctx.history.map((m) => ({ rol: m.role === "user" ? "gerente" : "asistente", texto: m.content.slice(0, 1500) })),
     adjuntosDeEsteMensaje: ctx.attachments.map((a) => ({ nombre: a.name, tamanoBytes: a.size, tipo: a.type })),
   };
@@ -473,6 +480,7 @@ async function runModel(
         hasImport: ctx.artifacts.some((a) => a.kind === "import"),
         productName: active?.productName ?? "el producto",
         marketName: active?.marketName ?? "el mercado",
+        plan: ctx.plan,
       }),
     );
     for (const piece of Array.from(turn.reply.matchAll(/[\s\S]{1,12}/g), (m) => m[0])) {
@@ -502,7 +510,13 @@ async function runModel(
  * permissions and scope. Runs in the same transaction as the assistant message, so a retry of
  * the same user message (unique reply_to) never creates artifacts twice.
  */
-async function applyTurn(actor: Actor, ctx: TurnContext, userMessage: MessageRow, turn: AssistantTurn) {
+async function applyTurn(
+  actor: Actor,
+  ctx: TurnContext,
+  userMessage: MessageRow,
+  turn: AssistantTurn,
+  planResult: { proposalId: string | null; notes: string[] } | null = null,
+) {
   const db = getDb();
   const keys = scopeKeyMap(ctx.scopes);
   const requested = turn.scopeKey ? keys.get(turn.scopeKey.trim().toUpperCase()) : undefined;
@@ -588,6 +602,29 @@ async function applyTurn(actor: Actor, ctx: TurnContext, userMessage: MessageRow
               status: "proposal",
               data: proposal,
             })
+            .returning();
+          touched.push(row!.id);
+        }
+      }
+    }
+
+    // Plan: one plan card per conversation, always showing the current draft (or the published plan).
+    if (planResult || (ctx.plan && turn.intent === "plan")) {
+      notes.push(...(planResult?.notes ?? []));
+      const proposalId = planResult?.proposalId ?? ctx.plan?.proposalId ?? null;
+      if (proposalId) {
+        const current = [...ctx.artifacts].reverse().find((a) => a.kind === "plan");
+        if (current) {
+          const [row] = await tx
+            .update(assistantArtifacts)
+            .set({ data: { proposalId }, revision: current.revision + 1, updatedAt: new Date() })
+            .where(eq(assistantArtifacts.id, current.id))
+            .returning();
+          touched.push(row!.id);
+        } else {
+          const [row] = await tx
+            .insert(assistantArtifacts)
+            .values({ conversationId: ctx.conversation.id, organizationId: actor.organizationId, productId: ctx.conversation.productId, marketId: ctx.conversation.marketId, kind: "plan", status: "draft", data: { proposalId } })
             .returning();
           touched.push(row!.id);
         }
@@ -710,6 +747,7 @@ export async function streamAssistantTurn(
     ]);
     const latestImport = [...artifacts].reverse().find((a) => a.kind === "import");
     const ctx: TurnContext = {
+      plan: can(actor, "learning:manage") ? await planContextFor(actor, { productId: conversation.productId, marketId: conversation.marketId }) : null,
       latestImportGuidance: latestImport ? importGuidance(await importView(latestImport, scopes)) : null,
       conversation,
       scopes,
@@ -745,9 +783,14 @@ export async function streamAssistantTurn(
     }
     if (opts.signal?.aborted) return;
 
+    // Plan changes are applied first (they version cards and the plan draft in their own transactions).
+    const planResult =
+      ctx.plan && turn.intent === "plan" && turn.planOps?.length
+        ? await applyPlanTurn(actor, { productId: conversation.productId, marketId: conversation.marketId }, turn.planOps, ctx.plan)
+        : null;
     let applied;
     try {
-      applied = await applyTurn(actor, ctx, userMessage, turn);
+      applied = await applyTurn(actor, ctx, userMessage, turn, planResult);
     } catch (e) {
       if (isUniqueViolation(e) && (await replay())) return; // a concurrent retry already answered
       throw e;
@@ -1208,6 +1251,7 @@ const TASK_PERMISSION = {
   producto: "catalog:manage",
   material: "documents:upload",
   fichas: "documents:upload",
+  plan: "learning:manage",
 } as const;
 
 /** Batch of origin of a task: same organization, an accessible market, uploads allowed. */
@@ -1247,6 +1291,10 @@ export async function resolveAssistantTask(
   if (!scope) return null;
   const scopeLabel = `${scope.productName} · ${scope.marketName}`;
   if (kind === "escenario") return { kind, allowed, scopeLabel };
+  if (kind === "plan") {
+    const planMode = await isPlanMode(getDb(), scope.productId);
+    return { kind, allowed, scopeLabel, planMode, hasPlan: planMode && allowed ? await hasPlan(actor, scope) : false };
+  }
   let sourceBatch: Extract<AssistantTask, { sourceBatch: unknown }>["sourceBatch"] = null;
   if (allowed && params.lote) {
     const b = await findTaskBatch(actor, params.lote).catch(() => null);
@@ -1452,4 +1500,75 @@ export async function createImportFromTask(
     "Cuando la transferencia termine, tocá «Iniciar procesamiento» en la tarjeta para generar las propuestas de fichas.";
   const answer = await finishTask(conversationId, user, content, [artifact!.id], params.title);
   return taskResult(actor, conversationId, user, answer);
+}
+
+
+// ── Plan (plan-mode products) ─────────────────────────────────────────────────
+
+/** Latest accepted plan proposal of the published version (the plan card shows it when there is no draft). */
+async function publishedPlanProposalId(actor: Actor, scope: { productId: string; marketId: string }) {
+  const { learningPrograms, learningProgramVersions } = await import("@/db/schema");
+  const { ownMarketOnly } = await import("@/modules/catalog/audience");
+  const [row] = await getDb()
+    .select({ layout: learningProgramVersions.planLayout })
+    .from(learningPrograms)
+    .innerJoin(learningProgramVersions, eq(learningProgramVersions.id, learningPrograms.publishedVersionId))
+    .where(and(eq(learningPrograms.organizationId, actor.organizationId), eq(learningPrograms.productId, scope.productId), ownMarketOnly(learningPrograms, scope.marketId)))
+    .limit(1);
+  return row?.layout?.proposalId ?? null;
+}
+
+/**
+ * «Plan de capacitación» task: opens the plan card in a conversation (draft, or the published plan)
+ * with a short summary and the next pending question. Idempotent by client id.
+ */
+export async function openPlanFromTask(
+  actor: Actor,
+  conversationId: string,
+  scope: { productId: string; marketId: string },
+  input: { clientMessageId: string },
+): Promise<TaskResult> {
+  requireAssistant(actor);
+  requirePermission(actor, "learning:manage");
+  await ensureConversation(actor, conversationId, scope);
+  const { user, reply } = await taskUserMessage(conversationId, input.clientMessageId, "Revisar el plan de capacitación");
+  if (reply) return taskResult(actor, conversationId, user, reply);
+  const proposalId = (await openPlanDraft(actor.organizationId, scope))?.id ?? (await publishedPlanProposalId(actor, scope));
+  if (!proposalId) {
+    const done = await finishTask(conversationId, user, "Todavía no hay un plan para este producto: se arma solo cuando termina de integrarse la documentación. Subila desde **Cargar material**.", [], "Plan de capacitación");
+    return taskResult(actor, conversationId, user, done);
+  }
+  const [artifact] = await getDb()
+    .insert(assistantArtifacts)
+    .values({ conversationId, organizationId: actor.organizationId, ...scope, kind: "plan", status: "draft", data: { proposalId } })
+    .returning();
+  const scopes = await scopesFor(actor);
+  const view = await planView(actor, artifact!, scopeLabel(scopes, artifact!));
+  const lines = [
+    view?.status === "published"
+      ? `Este es el plan publicado${view.published ? ` (versión ${view.published.versionNumber})` : ""}. Si me pedís un cambio, armo un borrador nuevo y el publicado sigue vigente.`
+      : `Armé el plan a partir de toda la documentación integrada: ${view?.phases.length ?? 0} fases${view?.complementary.count ? ` y ${view.complementary.count} fichas de material complementario` : ""}. Revisalo en la tarjeta y pedime los cambios que quieras: una fase, un tema o una diapositiva.`,
+    view ? nextQuestionText(view) : null,
+  ].filter(Boolean);
+  const done = await finishTask(conversationId, user, lines.join("\n\n"), [artifact!.id], "Plan de capacitación");
+  return taskResult(actor, conversationId, user, done);
+}
+
+/** «Esto también cambia» confirmed from the plan card (only the cards the manager kept). */
+export async function confirmPlanChangeFromCard(actor: Actor, artifactId: string, changeId: string, cardIds: string[]) {
+  const a = await getOwnArtifact(actor, artifactId, "plan");
+  const proposalId = String(a.data.proposalId ?? "");
+  await confirmPlanChange(actor, proposalId, changeId, cardIds);
+  return (await artifactView(actor, (await reload(a.id))!))!;
+}
+
+export async function discardPlanChangeFromCard(actor: Actor, artifactId: string, changeId: string) {
+  const a = await getOwnArtifact(actor, artifactId, "plan");
+  await discardPlanChange(actor, String(a.data.proposalId ?? ""), changeId);
+  return (await artifactView(actor, (await reload(a.id))!))!;
+}
+
+export async function getPlanCard(actor: Actor, artifactId: string) {
+  const a = await getOwnArtifact(actor, artifactId, "plan");
+  return (await artifactView(actor, a))!;
 }

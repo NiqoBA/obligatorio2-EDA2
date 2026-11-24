@@ -8,8 +8,12 @@ import { errorMessage, isDomainError } from "@/lib/errors";
 import type { ArtifactView, AssistantMessageDto } from "@/modules/assistant/contracts";
 import { getPageScope } from "@/lib/scope";
 import {
+  confirmPlanChangeFromCard,
   createImportFromTask,
   createProductFromTask,
+  discardPlanChangeFromCard,
+  getPlanCard,
+  openPlanFromTask,
   markImportFile,
   prepareImportBatch,
   retryFailedImportItems,
@@ -112,4 +116,23 @@ export async function createImportTaskAction(conversationId: string, input: unkn
     revalidatePath("/gerente/conocimiento/importar");
     return r;
   });
+}
+
+/** «Plan de capacitación»: opens the plan card (draft or published) in a conversation. */
+export async function openPlanTaskAction(conversationId: string, clientMessageId: string) {
+  return runTask(async (scope) => openPlanFromTask(await requireActor(), String(conversationId), scope!, { clientMessageId: String(clientMessageId) }));
+}
+
+/** «Esto también cambia» confirmed: applies the data change to the cards the manager kept. */
+export async function confirmPlanChangeAction(artifactId: string, changeId: string, cardIds: string[]) {
+  return run(async () => confirmPlanChangeFromCard(await requireActor(), artifactId, changeId, cardIds.map(String)));
+}
+
+export async function discardPlanChangeAction(artifactId: string, changeId: string) {
+  return run(async () => discardPlanChangeFromCard(await requireActor(), artifactId, changeId));
+}
+
+/** Fresh plan card (after a background change, e.g. a new integration). */
+export async function refreshPlanCardAction(artifactId: string) {
+  return run(async () => getPlanCard(await requireActor(), artifactId));
 }
