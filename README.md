@@ -185,3 +185,4 @@ archivado y modelo de embeddings vigente.
 
 Durante el desarrollo, ejecutar `pnpm worker`. En macOS el worker evita la suspensión por inactividad mientras procesa y reanuda el sondeo al despertar. Antes de cualquier piloto, desplegar el worker como un servicio persistente en un servidor, con reinicio automático y acceso a PostgreSQL y al almacenamiento de la aplicación.
 # obligatorio2-EDA2
+# obligatorio2-EDA2
